@@ -21,3 +21,5 @@ __pycache__/
 .cookie
 
 !examples/luogu_config.json
+
+/luogu_config.json.lock

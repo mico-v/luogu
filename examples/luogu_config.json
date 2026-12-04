@@ -1,18 +1,32 @@
 {
   "directories": {
-    "contest": "contest",
     "problems": "problems",
-    "state": ".luogu",
+    "training": "training",
+    "contest": "contest",
     "testcases": "testcases",
-    "training": "training"
+    "state": ".luogu"
+  },
+  "editor": {
+    "command": []
   },
   "judge": {
+    "cache": true,
+    "comparison": "tokens",
+    "compile_output_limit_bytes": 1048576,
+    "compile_timeout_seconds": 30.0,
     "compiler": "g++",
     "cpp_standard": "c++17",
     "extra_flags": [],
     "optimization": "O2",
     "output_limit_bytes": 4194304,
-    "timeout_seconds": 3.0
+    "python": "python3",
+    "rust_compiler": "rustc",
+    "rust_flags": [
+      "--edition=2021",
+      "-O"
+    ],
+    "timeout_seconds": 3.0,
+    "watch_interval_ms": 250
   },
   "naming": {
     "contest": "$(ID)-$(TITLE)",
@@ -21,8 +35,11 @@
   },
   "network": {
     "connect_timeout_seconds": 10,
+    "max_retry_delay_seconds": 60,
+    "retries": 3,
+    "retry_delay_ms": 500,
     "timeout_seconds": 30,
-    "user_agent": "luogu/0.2.0 (+https://github.com/mico-v/luogu)"
+    "user_agent": "luogu/0.3.0 (+https://github.com/mico-v/luogu)"
   },
   "server": {
     "history_limit": 200,

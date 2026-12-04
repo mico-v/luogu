@@ -54,6 +54,8 @@ struct ConfigFile {
     #[serde(default)]
     network: NetworkConfig,
     #[serde(default)]
+    editor: EditorConfig,
+    #[serde(default)]
     judge: JudgeConfig,
     #[serde(default)]
     server: ServerConfig,
@@ -237,6 +239,7 @@ impl TestcasesConfig {
 #[derive(Debug, Clone, Serialize)]
 pub struct Config {
     pub network: NetworkConfig,
+    pub editor: EditorConfig,
     pub judge: JudgeConfig,
     pub server: ServerConfig,
     directories: DirectoriesConfig,
@@ -250,6 +253,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             network: NetworkConfig::default(),
+            editor: EditorConfig::default(),
             judge: JudgeConfig::default(),
             server: ServerConfig::default(),
             directories: DirectoriesConfig::default(),
@@ -291,6 +295,7 @@ impl Config {
 pub fn default_config_text() -> Result<String> {
     let default = serde_json::json!({
         "network": NetworkConfig::default(),
+        "editor": EditorConfig::default(),
         "judge": JudgeConfig::default(),
         "server": ServerConfig::default(),
         "directories": {
@@ -361,6 +366,7 @@ pub fn from_value(value: serde_json::Value, workspace: &Path) -> Result<Config> 
     testcases.directory = directories.testcases().to_string_lossy().into_owned();
     let cfg = Config {
         network: file_cfg.network,
+        editor: file_cfg.editor,
         judge: file_cfg.judge,
         server: file_cfg.server,
         directories,
@@ -545,16 +551,29 @@ fn format_to_regex(fmt: &str) -> String {
     pat
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorConfig {
+    /// Executable followed by arguments; {file} and {directory} are substituted without a shell.
+    pub command: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetworkConfig {
     pub timeout_seconds: u64,
     pub connect_timeout_seconds: u64,
     pub user_agent: String,
+    pub retries: u32,
+    pub retry_delay_ms: u64,
+    pub max_retry_delay_seconds: u64,
 }
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
+            retries: 3,
+            retry_delay_ms: 500,
+            max_retry_delay_seconds: 60,
             timeout_seconds: 30,
             connect_timeout_seconds: 10,
             user_agent: format!(
@@ -574,6 +593,14 @@ pub struct JudgeConfig {
     pub extra_flags: Vec<String>,
     pub timeout_seconds: f64,
     pub output_limit_bytes: u64,
+    pub compile_timeout_seconds: f64,
+    pub compile_output_limit_bytes: u64,
+    pub cache: bool,
+    pub comparison: String,
+    pub watch_interval_ms: u64,
+    pub python: String,
+    pub rust_compiler: String,
+    pub rust_flags: Vec<String>,
 }
 impl Default for JudgeConfig {
     fn default() -> Self {
@@ -584,6 +611,14 @@ impl Default for JudgeConfig {
             extra_flags: Vec::new(),
             timeout_seconds: 3.0,
             output_limit_bytes: 4 * 1024 * 1024,
+            compile_timeout_seconds: 30.0,
+            compile_output_limit_bytes: 1024 * 1024,
+            cache: true,
+            comparison: "tokens".into(),
+            watch_interval_ms: 250,
+            python: "python3".into(),
+            rust_compiler: "rustc".into(),
+            rust_flags: vec!["--edition=2021".into(), "-O".into()],
         }
     }
 }
@@ -664,13 +699,24 @@ impl Config {
             "directories": self.directories, "naming": self.naming,
             "source": self.source, "template": {"code": self.template, "path": ""},
             "testcases": {"input_format": self.testcases.input_format, "output_format": self.testcases.output_format},
-            "network": self.network, "judge": self.judge, "server": self.server,
+            "network": self.network, "editor": self.editor, "judge": self.judge, "server": self.server,
         })
     }
 
     fn validate(&self) -> Result<()> {
         validate_component(&self.source, "source")?;
+        anyhow::ensure!(
+            [Some("cpp"), Some("cc"), Some("cxx"), Some("py"), Some("rs")]
+                .contains(&Path::new(&self.source).extension().and_then(|s| s.to_str())),
+            "source must be a C++, Python or Rust filename"
+        );
         let tc_path = self.directories.testcases();
+        anyhow::ensure!(
+            !tc_path
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with(".luogu")),
+            "testcases directory is reserved for internal/custom data"
+        );
         if tc_path.is_absolute()
             || tc_path
                 .components()
@@ -707,6 +753,33 @@ impl Config {
             || self.network.connect_timeout_seconds > 86400
         {
             return Err(anyhow!("network timeouts must be in 1..=86400 seconds"));
+        }
+        if self.network.retries > 10
+            || self.network.retry_delay_ms > 60_000
+            || self.network.max_retry_delay_seconds > 3600
+        {
+            return Err(anyhow!("network retry settings exceed safe limits"));
+        }
+        if !self.judge.compile_timeout_seconds.is_finite()
+            || self.judge.compile_timeout_seconds <= 0.0
+            || self.judge.compile_timeout_seconds > 86400.0
+            || self.judge.compile_output_limit_bytes == 0
+            || !(10..=60000).contains(&self.judge.watch_interval_ms)
+        {
+            return Err(anyhow!("invalid compile/watch limits"));
+        }
+        if !["tokens", "exact"].contains(&self.judge.comparison.as_str()) {
+            return Err(anyhow!("judge.comparison must be tokens or exact"));
+        }
+        if self
+            .editor
+            .command
+            .first()
+            .is_some_and(|s| s.trim().is_empty())
+            || self.judge.python.trim().is_empty()
+            || self.judge.rust_compiler.trim().is_empty()
+        {
+            return Err(anyhow!("tool executables cannot be empty"));
         }
         if self.network.user_agent.trim().is_empty() {
             return Err(anyhow!("network.user_agent cannot be empty"));

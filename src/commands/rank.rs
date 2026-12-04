@@ -7,21 +7,18 @@ pub fn run(args: RankArgs) -> Result<()> {
     match args.rtype.to_lowercase().as_str() {
         "gu" | "咕值" => gu_ranking(args.page, args.limit),
         "elo" | "等级分" => elo_ranking(args.page, args.limit),
-        _ => {
-            println!(
-                "{} Unknown ranking type: {}. Use 'gu' or 'elo'.",
-                "✗".red(),
-                args.rtype
-            );
-            Ok(())
-        }
+        _ => anyhow::bail!("unknown ranking type; use gu or elo"),
     }
 }
 
 fn gu_ranking(page: i64, limit: usize) -> Result<()> {
-    eprintln!("{} Fetching gu ranking...", "🏆".cyan());
+    crate::progress!("{} Fetching gu ranking...", "🏆".cyan());
 
-    let data = net::fetch_gu_ranking(page)?;
+    let mut data = net::fetch_gu_ranking(page)?;
+    data.ranking.result.truncate(limit);
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let entries = &data.ranking.result;
 
     if entries.is_empty() {
@@ -48,7 +45,7 @@ fn gu_ranking(page: i64, limit: usize) -> Result<()> {
     let base = (page - 1) * 20;
     for (i, entry) in entries.iter().enumerate() {
         let rank = base + i as i64 + 1;
-        let name = if entry.user.name.len() > 18 {
+        let name = if entry.user.name.chars().count() > 18 {
             format!(
                 "{}...",
                 entry.user.name.chars().take(15).collect::<String>()
@@ -88,9 +85,13 @@ fn gu_ranking(page: i64, limit: usize) -> Result<()> {
 }
 
 fn elo_ranking(page: i64, limit: usize) -> Result<()> {
-    eprintln!("{} Fetching elo ranking...", "📈".cyan());
+    crate::progress!("{} Fetching elo ranking...", "📈".cyan());
 
-    let data = net::fetch_elo_ranking(page)?;
+    let mut data = net::fetch_elo_ranking(page)?;
+    data.ranking.result.truncate(limit);
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let entries = &data.ranking.result;
 
     if entries.is_empty() {
@@ -117,7 +118,7 @@ fn elo_ranking(page: i64, limit: usize) -> Result<()> {
     let base = (page - 1) * 20;
     for (i, entry) in entries.iter().enumerate() {
         let rank = base + i as i64 + 1;
-        let name = if entry.user.name.len() > 18 {
+        let name = if entry.user.name.chars().count() > 18 {
             format!(
                 "{}...",
                 entry.user.name.chars().take(15).collect::<String>()

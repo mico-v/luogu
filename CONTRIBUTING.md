@@ -1,7 +1,9 @@
 # Contributing
 
-Install stable Rust (rustfmt/clippy) and Python 3.11+ for release tooling.
-A C++ compiler is needed for the Unix judge integration tests.
+Install Rust 1.89+ (recommended: stable) (rustfmt/clippy) and Python 3.11+ for release tooling.
+C++, Python, and Rust compilers/interpreters are exercised on all CI platforms.
+Local C++ tests may be skipped if g++ is absent; CI requires it.
+Tests use a loopback mock server for retry behavior, never live Luogu requests.
 
 ```sh
 cargo fmt --all -- --check

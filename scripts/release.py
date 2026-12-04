@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -46,16 +47,23 @@ def package(target, out):
     files = [(binary, binary.name), (ROOT / "README.md", "README.md"),
              (ROOT / "CHANGELOG.md", "CHANGELOG.md"),
              (ROOT / "examples/luogu_config.json", "examples/luogu_config.json")]
-    if "windows" in target:
-        archive = out / f"{name}.zip"
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
-            for path, relative in files:
-                handle.write(path, f"{name}/{relative}")
-    else:
-        archive = out / f"{name}.tar.gz"
-        with tarfile.open(archive, "w:gz") as handle:
-            for path, relative in files:
-                handle.add(path, arcname=f"{name}/{relative}")
+    # Generate completions from the exact packaged executable, not a stale checked-in copy.
+    with tempfile.TemporaryDirectory(prefix="luogu_completions_") as temp:
+        for shell, filename in [("bash", "luogu.bash"), ("zsh", "_luogu"),
+                                ("fish", "luogu.fish"), ("powershell", "luogu.ps1")]:
+            path = Path(temp) / filename
+            path.write_text(subprocess.check_output([str(binary), "completions", shell], text=True), encoding="utf-8")
+            files.append((path, f"completions/{filename}"))
+        if "windows" in target:
+            archive = out / f"{name}.zip"
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+                for path, relative in files:
+                    handle.write(path, f"{name}/{relative}")
+        else:
+            archive = out / f"{name}.tar.gz"
+            with tarfile.open(archive, "w:gz") as handle:
+                for path, relative in files:
+                    handle.add(path, arcname=f"{name}/{relative}")
     print(archive)
 
 

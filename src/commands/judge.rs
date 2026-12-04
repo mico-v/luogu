@@ -1,515 +1,617 @@
-use crate::cli::JudgeArgs;
-use crate::config::{parse_cpp_standard, parse_opt_level};
-use crate::models::{JudgeCompileInfo, JudgeLogEntry, JudgeTestResult};
-use crate::storage;
+use crate::{
+    cli::JudgeArgs,
+    config,
+    models::{JudgeCompileInfo, JudgeLogEntry, JudgeTestResult},
+    output, process, storage, target,
+};
 use anyhow::{anyhow, Context, Result};
-use chrono::Utc;
-use colored::Colorize;
-use std::fs;
-use std::io::Read;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
 
-fn normalize_text(s: &str) -> Vec<&str> {
-    s.split_whitespace().collect()
+pub fn run(args: JudgeArgs) -> Result<()> {
+    process::initialize_signals()?;
+    if !args.watch {
+        return judge_once(&args);
+    }
+    anyhow::ensure!(
+        !output::json(),
+        "--watch is interactive; use individual --format json judge calls instead"
+    );
+    let cfg = config::load()?;
+    let base = args
+        .base_dir
+        .as_deref()
+        .unwrap_or_else(|| cfg.directories().problems());
+    let (_, dir) = target::resolve_problem(args.pid.as_deref(), base)?;
+    let dir = dir.canonicalize()?;
+    let interval = Duration::from_millis(cfg.judge.watch_interval_ms);
+    crate::progress!("Watching {} (Ctrl-C to stop)", dir.display());
+    loop {
+        process::check_cancelled()?;
+        let mut previous = watch_snapshot(&dir)?;
+        if let Err(e) = judge_once(&args) {
+            crate::progress!("{e:#}");
+        }
+        loop {
+            process::check_cancelled()?;
+            std::thread::sleep(interval);
+            let next = watch_snapshot(&dir)?;
+            if next != previous {
+                // A second stable interval provides debounce; never run concurrently.
+                previous = next;
+                loop {
+                    process::check_cancelled()?;
+                    std::thread::sleep(interval);
+                    let next = watch_snapshot(&dir)?;
+                    if next == previous {
+                        break;
+                    }
+                    previous = next;
+                }
+                break;
+            }
+        }
+    }
 }
-
-fn truncate_line(s: &str, limit: usize) -> String {
-    if s.chars().count() <= limit {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for (idx, ch) in s.chars().enumerate() {
-        if idx >= limit {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push_str("...");
-    out
-}
-
-fn build_diff_message(expected: &str, actual: &str) -> String {
-    let exp_lines: Vec<&str> = expected.lines().collect();
-    let act_lines: Vec<&str> = actual.lines().collect();
-    let max_len = exp_lines.len().max(act_lines.len());
-
-    let mut diff_lines = Vec::new();
-    diff_lines.push("--- expected".to_string());
-    diff_lines.push("+++ actual".to_string());
-
-    for i in 0..max_len {
-        let e = exp_lines.get(i).copied().unwrap_or("");
-        let a = act_lines.get(i).copied().unwrap_or("");
-        if e == a {
-            continue;
-        }
-        if !e.is_empty() {
-            diff_lines.push(format!("-{:>4} | {}", i + 1, truncate_line(e, 200)));
-        } else {
-            diff_lines.push(format!("-{:>4} | <EOF>", i + 1));
-        }
-        if !a.is_empty() {
-            diff_lines.push(format!("+{:>4} | {}", i + 1, truncate_line(a, 200)));
-        } else {
-            diff_lines.push(format!("+{:>4} | <EOF>", i + 1));
-        }
-    }
-
-    if diff_lines.len() > 2 {
-        return diff_lines.join("\n");
-    }
-
-    // Fallback for whitespace/token differences.
-    format!(
-        "token mismatch\nexpected(tokens): {:?}\nactual(tokens):   {:?}",
-        normalize_text(expected),
-        normalize_text(actual)
-    )
-}
-
-#[derive(Debug)]
-struct CompileConfig {
-    compiler: String,
-    source: String,
-    cpp_std: String,
-    optimization: String,
-    extra_flags: Vec<String>,
-}
-
-fn load_cpp_compile_config() -> Result<CompileConfig> {
-    let cfg = crate::config::load()?.judge;
-    Ok(CompileConfig {
-        compiler: cfg.compiler.trim().to_string(),
-        source: String::new(),
-        cpp_std: parse_cpp_standard(&cfg.cpp_standard)?.to_string(),
-        optimization: parse_opt_level(&cfg.optimization)?.to_string(),
-        extra_flags: cfg.extra_flags,
-    })
-}
-
-fn detect_cpp_source(
-    problem_dir: &Path,
-    source_override: Option<&str>,
-    default_source: &str,
-) -> Result<String> {
-    if let Some(src) = source_override {
-        let source_path = problem_dir.join(src);
-        if !source_path.exists() {
-            return Err(anyhow!("source file not found: {}", source_path.display()));
-        }
-        if !(src.ends_with(".cpp") || src.ends_with(".cc") || src.ends_with(".cxx")) {
-            return Err(anyhow!("unsupported file extension: {}", src));
-        }
-        return Ok(src.to_string());
-    }
-
-    // Prefer the configured source filename, then the conventional names.
-    let mut candidates: Vec<&str> = vec![default_source];
-    for candidate in ["main.cpp", "main.cc", "main.cxx"] {
-        if candidate != default_source {
-            candidates.push(candidate);
-        }
-    }
-    for candidate in candidates {
-        if problem_dir.join(candidate).exists() {
-            return Ok(candidate.to_string());
-        }
-    }
-
-    Err(anyhow!(
-        "no C++ source file found (configured: {default_source}, or main.cpp/main.cc/main.cxx)"
-    ))
-}
-
-fn compile_cpp(
-    problem_dir: &Path,
-    cfg: &CompileConfig,
-    cflags: &[String],
-) -> Result<JudgeCompileInfo> {
-    let src_path = problem_dir.join(&cfg.source);
-    let bin_path = solution_binary_path(problem_dir);
-    let start = Instant::now();
-
-    let mut cmd = Command::new(&cfg.compiler);
-    cmd.arg(&src_path)
-        .arg(format!("-std={}", cfg.cpp_std))
-        .arg(format!("-{}", cfg.optimization))
-        .arg("-pipe")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-DLOCAL=1")
-        .arg("-o")
-        .arg(&bin_path);
-
-    for flag in &cfg.extra_flags {
-        cmd.arg(flag);
-    }
-
-    for flag in cflags {
-        cmd.arg(flag);
-    }
-
-    let out = cmd
-        .output()
-        .with_context(|| format!("run compiler {}", cfg.compiler))?;
-    let elapsed = start.elapsed().as_secs_f64();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-
-    Ok(JudgeCompileInfo {
-        success: out.status.success(),
-        elapsed_seconds: elapsed,
-        stderr,
-    })
-}
-
-fn collect_samples(
-    problem_dir: &std::path::Path,
-    testcases: &crate::config::TestcasesConfig,
-    source_stem: &str,
-) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
-    let dir = problem_dir.join(testcases.directory());
-    let re = match testcases.input_regex() {
-        Ok(re) => re,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut found: Vec<(usize, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
+fn watch_snapshot(dir: &Path) -> Result<BTreeMap<PathBuf, String>> {
+    let mut files = BTreeMap::new();
+    fn visit(dir: &Path, files: &mut BTreeMap<PathBuf, String>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
             let path = entry.path();
-            let name = match path.file_name().and_then(|s| s.to_str()) {
-                Some(name) => name,
-                None => continue,
-            };
-            let caps = match re.captures(name) {
-                Some(caps) => caps,
-                None => continue,
-            };
-            let fnoext = caps
-                .name("fnoext")
-                .map(|m| m.as_str())
-                .unwrap_or(source_stem);
-            let tcnum: usize = match caps.name("tcnum").and_then(|m| m.as_str().parse().ok()) {
-                Some(n) => n,
-                None => continue,
-            };
-            let output = testcases.output_path(&dir, fnoext, tcnum);
-            found.push((tcnum, path, output));
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".luogu-") && name != ".luogu-tests" {
+                continue;
+            }
+            if name.starts_with(".luogu_") || name.ends_with(".bak") {
+                continue;
+            }
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                visit(&path, files)?;
+            } else if ty.is_file() {
+                files.insert(path.clone(), crate::problem::checksum(&fs::read(&path)?));
+            }
         }
+        Ok(())
     }
-    found.sort_by_key(|(n, _, _)| *n);
-    found
-        .into_iter()
-        .map(|(_, input, output)| (input, output))
-        .collect()
+    visit(dir, &mut files)?;
+    Ok(files)
 }
-
-fn solution_binary_path(problem_dir: &Path) -> std::path::PathBuf {
-    problem_dir.join(if cfg!(windows) {
+fn detect_source(dir: &Path, selected: Option<&str>, default: &str) -> Result<String> {
+    if let Some(name) = selected {
+        anyhow::ensure!(
+            Path::new(name).components().count() == 1 && !name.contains(['/', '\\']),
+            "source must be a filename inside the problem directory"
+        );
+        anyhow::ensure!(dir.join(name).is_file(), "source file not found: {name}");
+        return Ok(name.into());
+    }
+    if dir.join(default).is_file() {
+        return Ok(default.into());
+    }
+    let candidates: Vec<_> = ["main.cpp", "main.cc", "main.cxx", "main.py", "main.rs"]
+        .into_iter()
+        .filter(|p| dir.join(p).is_file())
+        .collect();
+    anyhow::ensure!(
+        candidates.len() == 1,
+        "cannot select a unique source file; use --source (C++, Python, Rust supported)"
+    );
+    Ok(candidates[0].into())
+}
+fn binary_path(dir: &Path) -> PathBuf {
+    dir.join(if cfg!(windows) {
         ".luogu_solution.exe"
     } else {
         ".luogu_solution"
     })
 }
-
-struct SampleOutput {
-    status: Option<std::process::ExitStatus>,
-    stdout: String,
-    output_exceeded: bool,
-    elapsed_ms: f64,
+#[derive(Serialize, Deserialize)]
+struct Cache {
+    signature: String,
+    dependencies: BTreeMap<PathBuf, String>,
+    binary: String,
 }
-
-// Use files instead of pipes: waiting before draining pipes used to deadlock on
-// large output, and keeping stdin open used to hang solutions that read until EOF.
-fn run_sample(
-    binary: &Path,
-    problem_dir: &Path,
-    input: &Path,
-    timeout: f64,
-    limit: u64,
-) -> Result<SampleOutput> {
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let scratch = std::env::temp_dir().join(format!(
-        "luogu_judge_{}_{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    fs::create_dir(&scratch).context("create judge output directory")?;
-    let scratch = Scratch(scratch);
-    let out_path = scratch.0.join("stdout");
-    let err_path = scratch.0.join("stderr");
-    let stdout = fs::File::create(&out_path)?;
-    let stderr = fs::File::create(&err_path)?;
-    let start = Instant::now();
-    let mut child = Command::new(binary)
-        .current_dir(problem_dir)
-        .stdin(Stdio::from(
-            fs::File::open(input).with_context(|| format!("read sample {}", input.display()))?,
-        ))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .with_context(|| format!("spawn {}", binary.display()))?;
-    let duration = Duration::from_secs_f64(timeout);
-    let mut output_exceeded = false;
-    let status = loop {
-        let output_size = fs::metadata(&out_path)
-            .and_then(|out| fs::metadata(&err_path).map(|err| out.len().saturating_add(err.len())));
-        let output_size = match output_size {
-            Ok(size) => size,
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err).context("inspect judge output");
-            }
-        };
-        if output_size > limit {
-            output_exceeded = true;
-            break None;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err).context("wait for solution");
-            }
-        }
-        let remaining = duration.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            break None;
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(10)));
-    };
-    if status.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    // Recheck after process termination (it may have exited between checks).
-    output_exceeded |= fs::metadata(&out_path)?
-        .len()
-        .saturating_add(fs::metadata(&err_path)?.len())
-        > limit;
-    let mut output = Vec::new();
-    fs::File::open(&out_path)?
-        .take(limit)
-        .read_to_end(&mut output)?;
-    Ok(SampleOutput {
-        status,
-        stdout: String::from_utf8_lossy(&output).into_owned(),
-        output_exceeded,
-        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
-    })
-}
-
-pub fn run(args: JudgeArgs) -> Result<()> {
-    let project_cfg = crate::config::load()?;
-    let timeout_seconds = args.timeout.unwrap_or(project_cfg.judge.timeout_seconds);
-    crate::config::validate_timeout(timeout_seconds)?;
-    let base_dir = args
-        .base_dir
-        .as_deref()
-        .unwrap_or_else(|| project_cfg.directories().problems());
-    storage::migrate_legacy_problem_root(base_dir)?;
-    let pid = args.pid.trim().to_uppercase();
-    crate::storage::validate_problem_id(&pid)?;
-    let problem_dir = storage::problem_dir(base_dir, &pid)?;
-    if !problem_dir.exists() {
-        return Err(anyhow!("problem dir not found: {}", problem_dir.display()));
-    }
-
-    let problem_dir = fs::canonicalize(&problem_dir).context("resolve problem directory")?;
-    let mut config = load_cpp_compile_config()?;
-    config.source = detect_cpp_source(&problem_dir, args.source.as_deref(), project_cfg.source())?;
-    let source_stem = Path::new(&config.source)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| anyhow!("invalid source filename: {}", config.source))?
-        .to_string();
-
-    eprintln!(
-        "{} Compiling C++ with {} -{} ({}) ...",
-        "⚙".cyan(),
-        config.cpp_std,
-        config.optimization,
-        config.compiler
-    );
-    let compile_info = compile_cpp(&problem_dir, &config, &args.cflags)?;
-
-    if !compile_info.success {
-        println!(
-            "{} {} - Compilation failed in {:.2}s",
-            "✗".red(),
-            pid,
-            compile_info.elapsed_seconds
-        );
-        if !compile_info.stderr.trim().is_empty() {
-            println!("\n{}", compile_info.stderr);
-        }
-        let entry = JudgeLogEntry {
-            timestamp: Utc::now().to_rfc3339(),
-            pid,
-            status: "COMPILE_ERROR".to_string(),
-            success: false,
-            pass_count: 0,
-            test_count: 0,
-            compile: compile_info,
-            tests: vec![],
-        };
-        storage::append_judge_log(&entry)?;
-        std::process::exit(1);
-    }
-    eprintln!(
-        "{} Compiled in {:.2}s",
-        "✓".green(),
-        compile_info.elapsed_seconds
-    );
-
-    let testcases = project_cfg.testcases();
-    let samples = collect_samples(&problem_dir, testcases, &source_stem);
-    if samples.is_empty() {
-        return Err(anyhow!(
-            "no testcases matching {:?} in {}",
-            testcases.input_format,
-            problem_dir.join(testcases.directory()).display()
-        ));
-    }
-
-    eprintln!("{} Running {} samples ...", "▶".cyan(), samples.len());
-
-    let mut tests = Vec::new();
-    let mut pass_count = 0usize;
-
-    let bin_path = solution_binary_path(&problem_dir);
-
-    for (input, output) in samples {
-        let name = input
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("sample")
-            .to_string();
-
-        if !output.exists() {
-            tests.push(JudgeTestResult {
-                name,
-                status: "NO_EXPECTED".to_string(),
-                time_ms: None,
-                message: format!("missing {}", output.display()),
-            });
-            continue;
-        }
-
-        let expected = fs::read_to_string(&output)
-            .with_context(|| format!("read expected output {}", output.display()))?;
-        let result = run_sample(
-            &bin_path,
-            &problem_dir,
-            &input,
-            timeout_seconds,
-            project_cfg.judge.output_limit_bytes,
-        )?;
-        let elapsed_ms = result.elapsed_ms;
-        let test = if result.output_exceeded {
-            JudgeTestResult {
-                name,
-                status: "OLE".into(),
-                time_ms: Some(elapsed_ms),
-                message: format!(
-                    "output exceeded {} bytes",
-                    project_cfg.judge.output_limit_bytes
-                ),
-            }
-        } else if result.status.is_none() {
-            JudgeTestResult {
-                name,
-                status: "TLE".to_string(),
-                time_ms: Some(elapsed_ms),
-                message: format!("timeout after {:.2}s", timeout_seconds),
+fn dependency_paths(text: &str, cwd: &Path) -> Option<Vec<PathBuf>> {
+    let text = text.replace("\\\r\n", "").replace("\\\n", "");
+    let (_, rest) = text.lines().next()?.split_once(": ")?;
+    let mut paths = Vec::new();
+    let mut token = String::new();
+    let mut escape = false;
+    for c in rest.chars().chain(std::iter::once(' ')) {
+        if escape {
+            token.push(c);
+            escape = false;
+        } else if c == '\\' {
+            escape = true;
+        } else if c.is_whitespace() {
+            if !token.is_empty() {
+                paths.push(cwd.join(&token));
+                token.clear();
             }
         } else {
-            let status = result.status.unwrap();
-            let actual = result.stdout;
-            if !status.success() {
-                JudgeTestResult {
-                    name,
-                    status: "RE".to_string(),
-                    time_ms: Some(elapsed_ms),
-                    message: format!("exit code {:?}", status.code()),
-                }
-            } else if normalize_text(&actual) == normalize_text(&expected) {
-                pass_count += 1;
-                JudgeTestResult {
-                    name,
-                    status: "AC".to_string(),
-                    time_ms: Some(elapsed_ms),
-                    message: "accepted".to_string(),
-                }
-            } else {
-                let diff_msg = build_diff_message(&expected, &actual);
-                JudgeTestResult {
-                    name,
-                    status: "WA".to_string(),
-                    time_ms: Some(elapsed_ms),
-                    message: format!("wrong answer\n{}", diff_msg),
+            token.push(c);
+        }
+    }
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths)
+    }
+}
+fn cache_safe_content(data: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(data);
+    ![
+        "__TIME__",
+        "__DATE__",
+        "__TIMESTAMP__",
+        "env!(",
+        "option_env!(",
+    ]
+    .iter()
+    .any(|token| text.contains(token))
+}
+fn compile(
+    dir: &Path,
+    source: &str,
+    cfg: &config::Config,
+    args: &JudgeArgs,
+) -> Result<(JudgeCompileInfo, Command)> {
+    let extension = Path::new(source)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if extension == "py" {
+        let mut cmd = Command::new(&cfg.judge.python);
+        cmd.arg(dir.join(source));
+        return Ok((
+            JudgeCompileInfo {
+                cached: false,
+                success: true,
+                elapsed_seconds: 0.0,
+                stderr: String::new(),
+            },
+            cmd,
+        ));
+    }
+    anyhow::ensure!(
+        ["cpp", "cc", "cxx", "rs"].contains(&extension),
+        "unsupported source extension: {extension}"
+    );
+    let rust = extension == "rs";
+    let compiler = if rust {
+        &cfg.judge.rust_compiler
+    } else {
+        &cfg.judge.compiler
+    };
+    let bin = binary_path(dir);
+    let dep = dir.join(".luogu-deps.d");
+    let cache_file = dir.join(".luogu-compile.json");
+    let mut cmd = Command::new(compiler);
+    cmd.arg(dir.join(source));
+    if rust {
+        cmd.args(&cfg.judge.rust_flags)
+            .arg(format!("--emit=dep-info={},link", dep.display()));
+    } else {
+        cmd.arg(format!(
+            "-std={}",
+            config::parse_cpp_standard(&cfg.judge.cpp_standard)?
+        ))
+        .arg(format!(
+            "-{}",
+            config::parse_opt_level(&cfg.judge.optimization)?
+        ))
+        .args(["-pipe", "-Wall", "-Wextra", "-DLOCAL=1", "-MD", "-MF"])
+        .arg(&dep)
+        .args(&cfg.judge.extra_flags);
+    }
+    cmd.args(&args.cflags).arg("-o").arg(&bin);
+    let mut env: Vec<_> = std::env::vars_os().collect();
+    env.sort();
+    let mut version_cmd = Command::new(compiler);
+    version_cmd.arg("--version");
+    let version = process::run(
+        &mut version_cmd,
+        dir,
+        None,
+        cfg.judge.compile_timeout_seconds,
+        cfg.judge.compile_output_limit_bytes,
+    )?;
+    anyhow::ensure!(
+        version.status.is_some_and(|s| s.success()) && !version.output_exceeded,
+        "compiler version check failed: {}",
+        version.stderr
+    );
+    let executable = crate::commands::local::executable(compiler)
+        .context("cannot resolve compiler executable")?;
+    let tool_hash = crate::problem::checksum(&fs::read(executable)?);
+    let mut signature = crate::problem::checksum(
+        format!(
+            "{cmd:?}{env:?}{tool_hash}{}{}",
+            version.stdout, version.stderr
+        )
+        .as_bytes(),
+    );
+    // Conservative C++ cache only. A bounded preprocessor probe also detects newly
+    // introduced/shadowing includes, which dep-info hashes alone cannot detect.
+    let mut cache_allowed = !rust
+        && cfg.judge.cache
+        && !args.no_cache
+        && args.cflags.is_empty()
+        && cfg.judge.extra_flags.is_empty();
+    if cache_allowed {
+        let mut probe = Command::new(compiler);
+        probe
+            .arg(dir.join(source))
+            .arg(format!(
+                "-std={}",
+                config::parse_cpp_standard(&cfg.judge.cpp_standard)?
+            ))
+            .arg(format!(
+                "-{}",
+                config::parse_opt_level(&cfg.judge.optimization)?
+            ))
+            .args(["-DLOCAL=1", "-E", "-P"]);
+        let preprocessed = process::run(
+            &mut probe,
+            dir,
+            None,
+            cfg.judge.compile_timeout_seconds,
+            cfg.judge.compile_output_limit_bytes,
+        )?;
+        if preprocessed.status.is_some_and(|s| s.success()) && !preprocessed.output_exceeded {
+            signature = crate::problem::checksum(
+                format!(
+                    "{signature}{}",
+                    crate::problem::checksum(&preprocessed.stdout_bytes)
+                )
+                .as_bytes(),
+            );
+        } else {
+            cache_allowed = false;
+        }
+    }
+    if cache_allowed {
+        let cached: Option<Cache> = fs::read(&cache_file)
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok());
+        if cached.is_some_and(|c| {
+            c.signature == signature
+                && fs::read(&bin).is_ok_and(|v| crate::problem::checksum(&v) == c.binary)
+                && !c.dependencies.is_empty()
+                && c.dependencies.iter().all(|(p, h)| {
+                    fs::read(p)
+                        .is_ok_and(|v| crate::problem::checksum(&v) == *h && cache_safe_content(&v))
+                })
+        }) {
+            crate::progress!("Compile cache hit");
+            return Ok((
+                JudgeCompileInfo {
+                    cached: true,
+                    success: true,
+                    elapsed_seconds: 0.0,
+                    stderr: String::new(),
+                },
+                Command::new(bin),
+            ));
+        }
+    }
+    let start = Instant::now();
+    // Never execute a stale binary after a failed compilation.
+    if cache_file.exists() {
+        fs::remove_file(&cache_file)?;
+    }
+    if dep.exists() {
+        fs::remove_file(&dep)?;
+    }
+    let result = process::run(
+        &mut cmd,
+        dir,
+        None,
+        cfg.judge.compile_timeout_seconds,
+        cfg.judge.compile_output_limit_bytes,
+    )?;
+    let success = !result.output_exceeded && result.status.is_some_and(|s| s.success());
+    let mut stderr = result.stderr;
+    if result.output_exceeded {
+        stderr.push_str("\ncompiler output limit exceeded");
+    } else if result.status.is_none() {
+        stderr.push_str("\ncompiler timeout");
+    }
+    if success && cache_allowed {
+        let paths = fs::read_to_string(&dep)
+            .ok()
+            .and_then(|text| dependency_paths(&text, dir));
+        if let Some(paths) = paths {
+            let mut dependencies = BTreeMap::new();
+            let mut valid = true;
+            for path in paths {
+                match fs::read(&path) {
+                    Ok(v) => {
+                        if !cache_safe_content(&v) {
+                            valid = false;
+                            break;
+                        }
+                        dependencies.insert(path, crate::problem::checksum(&v));
+                    }
+                    Err(_) => {
+                        valid = false;
+                        break;
+                    }
                 }
             }
-        };
-        if test.status != "AC" {
-            println!("[{}] {}", test.name, test.status);
-            println!("{}", test.message);
-            println!();
+            if valid {
+                storage::atomic_write(
+                    &cache_file,
+                    &serde_json::to_vec(&Cache {
+                        signature,
+                        dependencies,
+                        binary: crate::problem::checksum(&fs::read(&bin)?),
+                    })?,
+                )?;
+            }
         }
-        tests.push(test);
     }
-
+    Ok((
+        JudgeCompileInfo {
+            cached: false,
+            success,
+            elapsed_seconds: start.elapsed().as_secs_f64(),
+            stderr,
+        },
+        Command::new(bin),
+    ))
+}
+fn collect_samples(
+    dir: &Path,
+    cfg: &config::Config,
+    stem: &str,
+) -> Result<Vec<(String, PathBuf, PathBuf)>> {
+    let tc = cfg.testcases();
+    let root = dir.join(tc.directory());
+    let re = tc.input_regex()?;
+    let mut official = Vec::new();
+    if root.is_dir() {
+        for entry in fs::read_dir(&root)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let Some(caps) = re.captures(name) else {
+                continue;
+            };
+            if caps.name("fnoext").is_some_and(|s| s.as_str() != stem) {
+                continue;
+            }
+            let Some(n) = caps
+                .name("tcnum")
+                .and_then(|s| s.as_str().parse::<usize>().ok())
+            else {
+                continue;
+            };
+            official.push((
+                n,
+                name.to_string(),
+                path.clone(),
+                tc.output_path(&root, stem, n),
+            ));
+        }
+    }
+    official.sort_by_key(|t| t.0);
+    let mut samples: Vec<_> = official.into_iter().map(|(_, n, i, o)| (n, i, o)).collect();
+    let custom = dir.join(".luogu-tests");
+    let mut extra = Vec::new();
+    if custom.is_dir() {
+        for entry in fs::read_dir(custom)? {
+            let p = entry?.path();
+            if p.extension().is_some_and(|e| e == "in") {
+                extra.push((
+                    format!("custom/{}", p.file_stem().unwrap().to_string_lossy()),
+                    p.clone(),
+                    p.with_extension("ans"),
+                ));
+            }
+        }
+    }
+    extra.sort_by(|a, b| a.0.cmp(&b.0));
+    samples.extend(extra);
+    Ok(samples)
+}
+fn judge_once(args: &JudgeArgs) -> Result<()> {
+    let cfg = config::load()?;
+    let timeout = args.timeout.unwrap_or(cfg.judge.timeout_seconds);
+    config::validate_timeout(timeout)?;
+    let base = args
+        .base_dir
+        .as_deref()
+        .unwrap_or_else(|| cfg.directories().problems());
+    let (pid, path) = target::resolve_problem(args.pid.as_deref(), base)?;
+    let dir = path
+        .canonicalize()
+        .with_context(|| format!("problem directory {}", path.display()))?;
+    let dir = storage::compiler_path(&dir);
+    let _guard = storage::lock(&dir.join(".luogu-judge.lock"))?;
+    if let Ok(manifest) = crate::problem::read_manifest(&dir) {
+        storage::upsert_problem_records([manifest.record])?;
+    }
+    let source = detect_source(&dir, args.source.as_deref(), cfg.source())?;
+    let stem = Path::new(&source)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("invalid source")?;
+    let mut samples = collect_samples(&dir, &cfg, stem)?;
+    let suite_count = samples.len();
+    if !args.tests.is_empty() {
+        for selected in &args.tests {
+            anyhow::ensure!(
+                samples.iter().any(|s| &s.0 == selected),
+                "unknown test: {selected}"
+            );
+        }
+        samples.retain(|s| args.tests.contains(&s.0));
+    }
+    if args.rerun_failed {
+        let last = storage::read_judge_logs_filtered(1, Some(&pid))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("no prior local results"))?;
+        let names: Vec<_> = last
+            .tests
+            .into_iter()
+            .filter(|t| t.status != "AC")
+            .map(|t| t.name)
+            .collect();
+        samples.retain(|s| names.contains(&s.0));
+    }
+    anyhow::ensure!(
+        !samples.is_empty(),
+        "no matching testcases (or no failed tests to rerun)"
+    );
+    let (compile, mut cmd) = compile(&dir, &source, &cfg, args)?;
+    let mut tests = Vec::new();
+    if compile.success {
+        for (name, input, expected) in samples {
+            let test = if !expected.is_file() {
+                JudgeTestResult {
+                    name,
+                    status: "NO_EXPECTED".into(),
+                    time_ms: None,
+                    message: format!("missing {}", expected.display()),
+                }
+            } else {
+                let expected = fs::read_to_string(&expected)?;
+                let result = process::run(
+                    &mut cmd,
+                    &dir,
+                    Some(&input),
+                    timeout,
+                    cfg.judge.output_limit_bytes,
+                )?;
+                let (status, message) = if result.output_exceeded {
+                    ("OLE", "output limit exceeded".into())
+                } else if result.status.is_none() {
+                    ("TLE", format!("timeout after {timeout:.2}s"))
+                } else if !result.status.unwrap().success() {
+                    (
+                        "RE",
+                        format!(
+                            "exit {:?}\n{}",
+                            result.status.unwrap().code(),
+                            result.stderr
+                        ),
+                    )
+                } else if if args.exact || cfg.judge.comparison == "exact" {
+                    result.stdout_bytes == expected.as_bytes()
+                } else {
+                    result
+                        .stdout
+                        .split_whitespace()
+                        .eq(expected.split_whitespace())
+                } {
+                    ("AC", "local tests passed (not online AC)".into())
+                } else {
+                    (
+                        "WA",
+                        format!(
+                            "--- expected\n{}\n+++ actual\n{}",
+                            truncate(&expected),
+                            truncate(&result.stdout)
+                        ),
+                    )
+                };
+                JudgeTestResult {
+                    name,
+                    status: status.into(),
+                    time_ms: Some(result.elapsed_ms),
+                    message,
+                }
+            };
+            let failed = test.status != "AC";
+            tests.push(test);
+            if failed && args.fail_fast {
+                break;
+            }
+        }
+    }
+    let pass_count = tests.iter().filter(|t| t.status == "AC").count();
     let test_count = tests.len();
-    let all_pass = pass_count == test_count;
-    let status = if all_pass { "AC" } else { "FAILED" }.to_string();
-
+    let success = compile.success && test_count > 0 && test_count == pass_count;
+    let status = if !compile.success {
+        "COMPILE_ERROR"
+    } else if success {
+        "AC"
+    } else {
+        "FAILED"
+    };
     let entry = JudgeLogEntry {
-        timestamp: Utc::now().to_rfc3339(),
-        pid: pid.clone(),
-        status: status.clone(),
-        success: all_pass,
+        source: Some(source),
+        partial: test_count < suite_count,
+        skipped_count: suite_count - test_count,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        pid,
+        status: status.into(),
+        success,
         pass_count,
         test_count,
-        compile: compile_info,
+        compile,
         tests,
     };
     storage::append_judge_log(&entry)?;
-
-    println!();
-    if all_pass {
-        println!(
-            "{} {} - {}/{} {} - All tests passed!",
-            "✓".green(),
-            pid,
-            pass_count,
-            test_count,
-            "AC".green()
-        );
+    if output::json() {
+        output::emit_result(&entry, success)?;
     } else {
+        if !entry.compile.stderr.is_empty() {
+            crate::progress!("{}", entry.compile.stderr);
+        }
+        for test in &entry.tests {
+            println!(
+                "[{}] {} ({:.1}ms)",
+                test.name,
+                test.status,
+                test.time_ms.unwrap_or(0.0)
+            );
+            if test.status != "AC" {
+                println!("{}", test.message);
+            }
+        }
         println!(
-            "{} {} - {}/{} {} - Some tests failed",
-            "✗".red(),
-            pid,
-            pass_count,
-            test_count,
-            "FAILED".red()
+            "{} - {}/{} {} (local tests only)",
+            entry.pid, pass_count, test_count, entry.status
         );
     }
-
-    if all_pass {
+    if success {
         Ok(())
     } else {
-        std::process::exit(2);
+        Err(output::failure(
+            if entry.compile.success { 2 } else { 1 },
+            "local judge failed",
+        ))
+    }
+}
+fn truncate(s: &str) -> String {
+    let mut out: String = s.chars().take(4000).collect();
+    if out.len() < s.len() {
+        out.push_str("\n… truncated");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_escaped_dependency_names() {
+        let p = super::dependency_paths(
+            "out: main.cpp include\\ space.h \\\n header.h\n",
+            std::path::Path::new("/root"),
+        )
+        .unwrap();
+        assert_eq!(p.len(), 3);
+        assert!(p[1].ends_with("include space.h"));
     }
 }

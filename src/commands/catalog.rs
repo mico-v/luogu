@@ -3,9 +3,17 @@ use crate::storage;
 use anyhow::Result;
 use colored::Colorize;
 
-pub fn run(args: CatalogArgs) -> Result<()> {
+pub fn run(mut args: CatalogArgs) -> Result<()> {
+    args.pid = args
+        .pid
+        .as_deref()
+        .map(crate::target::problem_id)
+        .transpose()?;
     if args.history {
-        let logs = storage::read_judge_logs(args.limit)?;
+        let logs = storage::read_judge_logs_filtered(args.limit, args.pid.as_deref())?;
+        if crate::output::json() {
+            return crate::output::emit(&logs);
+        }
         if logs.is_empty() {
             println!("{} No judge history yet", "ℹ".cyan());
             return Ok(());
@@ -48,7 +56,11 @@ pub fn run(args: CatalogArgs) -> Result<()> {
         return Ok(());
     }
 
-    let map = storage::load_problem_map()?;
+    let mut map = storage::load_problem_map()?;
+    map.retain(|pid, _| args.pid.as_ref().is_none_or(|selected| selected == pid));
+    if crate::output::json() {
+        return crate::output::emit(&map);
+    }
     if map.is_empty() {
         println!(
             "{} No problems fetched yet. Try: luogu fetch <pid>",

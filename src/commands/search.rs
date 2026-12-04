@@ -4,18 +4,7 @@ use anyhow::Result;
 use colored::Colorize;
 
 fn difficulty_label(d: Option<i64>) -> String {
-    match d.unwrap_or(-1) {
-        0 => "暂无评定",
-        1 => "入门",
-        2 => "普及-",
-        3 => "普及/提高-",
-        4 => "普及+/提高",
-        5 => "提高+/省选-",
-        6 => "省选/NOI-",
-        7 => "NOI/NOI+/CTSC",
-        _ => "未知",
-    }
-    .to_string()
+    crate::problem::difficulty_label(d.map(|v| v as i32))
 }
 
 fn difficulty_color(label: &str) -> colored::ColoredString {
@@ -30,7 +19,7 @@ fn difficulty_color(label: &str) -> colored::ColoredString {
 }
 
 pub fn run(args: SearchArgs) -> Result<()> {
-    let data = net::fetch_problem_list(
+    let mut data = net::fetch_problem_list(
         args.page,
         args.keyword.as_deref(),
         args.difficulty,
@@ -39,6 +28,10 @@ pub fn run(args: SearchArgs) -> Result<()> {
         args.order_by.as_deref(),
         args.order.as_deref(),
     )?;
+    data.result.truncate(args.limit);
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
 
     let problems = &data.result;
     let total = data.count;

@@ -10,7 +10,7 @@ help:
 	@echo ""
 	@echo "📝 在项目目录中使用:"
 	@echo "  make run-fetch P=P1000        获取问题 P1000"
-	@echo "  make run-judge P=P1000        评测问题 P1000 (仅 C++)"
+	@echo "  make run-judge P=P1000        评测问题 P1000 (C++/Python/Rust)"
 	@echo "  make show-config              查看生效配置"
 	@echo "  make run-catalog              列出所有问题"
 	@echo "  make run-catalog-history      查看评测历史"

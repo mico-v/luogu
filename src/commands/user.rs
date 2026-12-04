@@ -23,16 +23,10 @@ pub fn run(args: UserArgs) -> Result<()> {
     }
 
     // Look up by UID or name
-    let input = match args.uid_or_name {
-        Some(ref s) => s.clone(),
-        None => {
-            println!(
-                "{} Please provide a UID or name, or use --search.",
-                "ℹ".cyan()
-            );
-            return Ok(());
-        }
-    };
+    let input = args
+        .uid_or_name
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("provide a UID or name, or use --search"))?;
 
     // Try to parse as UID first
     let uid: i64 = match input.parse() {
@@ -41,29 +35,19 @@ pub fn run(args: UserArgs) -> Result<()> {
             // Search by name to find UID
             let result = net::search_user(&input)?;
             let users: Vec<_> = result.users.into_iter().flatten().collect();
-            if users.is_empty() {
-                println!("{} User not found: {}", "✗".red(), input);
-                return Ok(());
-            }
-            if users.len() == 1 {
-                users[0].uid
-            } else {
-                println!("{} Multiple users found:", "ℹ".cyan());
-                for u in &users {
-                    let colored = user_color(&u.name, &u.color);
-                    println!(
-                        "  {} {} (UID: {})",
-                        "👤".normal(),
-                        colored,
-                        u.uid.to_string().cyan()
-                    );
-                }
-                return Ok(());
-            }
+            anyhow::ensure!(
+                users.len() == 1,
+                "user lookup returned {} matches; use --search and choose a UID",
+                users.len()
+            );
+            users[0].uid
         }
     };
 
     let data = net::fetch_user(uid)?;
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let user = data.user;
 
     println!();
@@ -200,6 +184,9 @@ pub fn run(args: UserArgs) -> Result<()> {
 
 fn search_user(keyword: &str) -> Result<()> {
     let result = net::search_user(keyword)?;
+    if crate::output::json() {
+        return crate::output::emit(&result);
+    }
     let users: Vec<_> = result.users.into_iter().flatten().collect();
 
     if users.is_empty() {

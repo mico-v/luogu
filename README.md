@@ -1,6 +1,6 @@
 # Luogu 本地练习 CLI
 
-基于洛谷公开 API 的只读命令行工具，支持题目管理、C++ 本地评测、题单/比赛批量导入、
+基于洛谷公开 API 的只读命令行工具，支持题目管理、C++ / Python / Rust 本地评测、题单/比赛批量导入、
 用户查询等。工具不提供登录功能，也不会读取、保存或发送登录 Cookie/会话。
 
 ## 安装与快速开始
@@ -34,7 +34,7 @@ luogu fetch P1000
 luogu catalog
 ```
 
-从源码构建／安装（stable Rust）：
+从源码构建／安装（Rust 1.89+，建议 stable）：
 
 ```bash
 cargo build --release --locked
@@ -52,7 +52,7 @@ luogu fetch https://www.luogu.com.cn/problem/P1000
 
 常用参数：
 - `--base-dir <PATH>`：临时覆盖配置中的题目根目录
-- `--force`：覆盖已有目录中的生成文件
+- `--force`：刷新题面与官方样例，**绝不覆盖解题源码**；修改过的旧生成文件先保存 `.bak`
 
 题单也可以直接交给 `fetch` 批量导入：
 
@@ -61,14 +61,14 @@ luogu fetch 100
 luogu fetch https://www.luogu.com.cn/training/100
 ```
 
-### C++ 样例评测
+### 多语言本地评测
 
 ```bash
 luogu judge P1000
 ```
 
 常用参数：
-- `--source main.cpp`：指定源文件（只支持 `.cpp/.cc/.cxx`）
+- `--source main.cpp`：指定源文件（支持 `.cpp/.cc/.cxx/.py/.rs`）
 - `--timeout 3`：单测超时秒数
 - `--cflags`：额外编译参数（可重复）
 
@@ -233,7 +233,7 @@ luogu --config /path/to/custom.json catalog    # 使用指定配置
 ```
 
 普通命令不再自动生成配置文件；没有配置时仍能使用默认值。只有显式 `config init`
-创建配置，下载／评测按需创建运行数据。`init` 永远不会覆盖已有配置，可手工编辑后用
+创建配置，下载／评测按需创建运行数据。`init` 永远不会覆盖已有配置，可手工可以用 `config get/set/unset/edit` 管理，编辑后用
 `config check` 校验。配置不是目录权限检查器：它不检查编译器是否安装，也不会联网测试 API。
 
 ### 工作区选择顺序
@@ -299,7 +299,7 @@ luogu --config /path/to/custom.json catalog    # 使用指定配置
 - `directories.problems/training/contest/state`：相对路径以**选定工作区**为基准，亦可使用绝对路径和 `~/`。
 - `directories.testcases`：题目内的相对样例子目录，不可使用绝对路径或 `..`。
 - `template.path`：相对路径基于**声明它的配置文件**，支持绝对路径和 `~/`。
-  `template.code` 非空时优先；都为空时，单题不创建源文件，集合导入会创建空文件供链接使用。
+  `template.code` 非空时优先；都为空时不创建源文件，单题与集合导入行为一致。
 - `source`：单个源文件名，默认 `main.cpp`；主名用于样例里的 `$(FNOEXT)`。
 - `testcases.input_format/output_format`：默认 `$(FNOEXT).$(TCNUM).in` / `$(FNOEXT).$(TCNUM).ans`，
   必须含 `$(TCNUM)`，编号从 0 开始。兼容旧 `testcases.directory`，同层新字段优先。
@@ -316,6 +316,111 @@ luogu --config /path/to/custom.json catalog    # 使用指定配置
 
 配置可指定编译器和代码模板，请像对待可执行文件一样审查不可信项目的配置。
 本地评测运行你的代码，**不是安全沙箱**；不要执行不可信提交或向公网暴露本地网页服务。
+
+## 日常使用与可靠下载
+
+```bash
+luogu fetch https://www.luogu.com.cn/contest/123 --retry-failed
+luogu training 100 --retry-failed
+luogu fetch P1000 --edit
+luogu open P1000
+cd problems/P1000
+luogu judge                         # 自动识别题目；题单链接目录也支持
+luogu judge --source main.py         # Python；Rust 使用 main.rs
+luogu judge --test main.0.in --exact
+luogu judge --fail-fast
+luogu judge --rerun-failed
+luogu judge --watch                  # 内容变化后防抖，串行重跑；Ctrl-C 退出
+luogu doctor                        # 离线诊断配置、工具、写权限和目录链接
+luogu status
+luogu status --collection training/100-题单名
+```
+
+- `.luogu-problem.json` 记录生成文件与内容指纹，最后才提交：中断／缺文件可在下次下载补齐，
+  不再只看目录是否存在。已有完整单题默认不联网；跳过时也会修复题目索引。
+- 题单和比赛使用相同导入逻辑，持久化失败项与未完成项；`--retry-failed` 重试上次失败的项，
+  仍需读取远端集合列表。部分失败返回退出码 3，不再静默成功。集合内串行下载，不并发冲击 API。
+- 修改过的旧样例／题面先做时间戳备份再刷新；未改动且已被远端移除的官方样例会清理。
+  已有自建数据建议迁入独立的 `.luogu-tests`；新下载不会修改它。
+- `status` 和网页仅显示**最近本地测试**。选跑部分测试通过标为 `PARTIAL_PASS`，
+  只有整套本地测试通过才标为 `LOCAL_PASS`，两者均不代表洛谷在线 AC。
+- 编译和运行均有时间／输出上限。C++ 缓存检查编译器、参数、环境、预处理结果和依赖内容；
+  头文件变化、二进制变化会失效。自定义编译／链接参数、时间宏、预处理输出超过上限等情况
+  保守跳过缓存；Rust 每次重新编译，Python 直接执行。`--no-cache` 强制重新编译。
+- watch 监控题目内常规文件（含自建测试），不递归跟随内部符号链接；配置变化后需重启 watch。
+- `serve` 支持题号／标题搜索、状态筛选、集合进度和题面／测试详情，只读，不从网页执行代码。
+  题面以纯文本 Markdown 展示，避免把远端内容当作 HTML 执行。
+
+### 自建测试与源码重置
+
+```bash
+luogu testcase add edge --input input.txt --expected expected.txt --pid P1000
+luogu testcase list --pid P1000
+luogu judge P1000 --test custom/edge
+luogu testcase remove edge --pid P1000
+# 仅在确实需要恢复模板时；要求配置了模板，已有源码先备份，再重置
+luogu source-reset P1000 --yes
+```
+
+`testcase add` 不覆盖同名测试；`remove` 只删除自建测试，不影响官方样例。测试文件为 UTF-8 文本。
+
+### 编辑器和配置管理
+
+```bash
+luogu config get directories.problems
+luogu config set judge.timeout_seconds 2.5
+luogu config set editor.command '["code", "--wait", "{file}"]'
+luogu config unset judge.timeout_seconds   # 只删除当前层，恢复继承／默认值
+luogu config set network.retries 3 --global
+luogu config edit                         # --global 编辑全局层
+```
+
+`set` 的值先尝试解析 JSON，否则当普通字符串。写入前验证，不接受未知字段或无效范围；
+`config get/show` 看的是生效值，`unset` 只移除指定层的值。编辑已有文件前先 `config init`。
+`editor.command` 是程序与参数数组，支持 `{file}` / `{directory}`，**不经 shell 插值**；
+未配置时将 VISUAL / EDITOR 的整个值当作可执行程序名（含参数请用数组）。
+配置文件可指定程序路径，不要信任未经审查的项目配置。
+
+新增可配置项（均有默认值）：
+
+| 配置键 | 默认值 | 用途 |
+|---|---|---|
+| `network.retries` | `3` | 首次请求之外最多重试次数，0–10 |
+| `network.retry_delay_ms` | `500` | 指数退避初始延迟 |
+| `network.max_retry_delay_seconds` | `60` | 最大等待；Retry-After 超过此值则报告失败，不提前重试 |
+| `judge.compile_timeout_seconds` | `30` | 编译／版本／预处理各阶段限时 |
+| `judge.compile_output_limit_bytes` | `1048576` | 每个编译阶段 stdout + stderr 上限 |
+| `judge.cache` | `true` | 保守 C++ 编译缓存 |
+| `judge.comparison` | `"tokens"` | `tokens` 或 `exact` |
+| `judge.watch_interval_ms` | `250` | 监控间隔及稳定窗口，10–60000 |
+| `judge.python` / `judge.rust_compiler` | `"python3"` / `"rustc"` | 对应可执行文件，Windows 可将 Python 设为 `"python"` |
+| `judge.rust_flags` | `["--edition=2021", "-O"]` | Rust 编译参数 |
+| `editor.command` | `[]` | 编辑器 argv；无配置时尝试 VISUAL / EDITOR |
+
+仅连接／超时错误与 HTTP 429/500/502/503/504 自动重试，401/403/404 不按瞬时错误重试。
+支持 Retry-After 秒数和 HTTP 日期。不读取登录 Cookie。
+
+### JSON、退出码与补全
+
+```bash
+luogu --format json catalog
+luogu --format json judge P1000
+luogu --format json search --keyword 线段树
+luogu completions bash > luogu.bash
+luogu completions zsh > _luogu
+luogu completions fish > luogu.fish
+luogu completions powershell > luogu.ps1
+```
+
+JSON 成功结果写 stdout：`{"schema_version":1,"ok":true,"data":...}`。
+评测／集合失败仍在 stdout 提供 `ok:false` 与详细结果，stderr 返回结构化错误：
+`{"schema_version":1,"ok":false,"error":{"code":2,"message":"..."}}`。
+JSON 模式关闭进度文本；远端只读查询返回对应 API 数据对象。`--help/--version` 保留标准文本行为。
+长驻的 `judge --watch`、`serve` 使用文本模式；网页 JSON 接口为 `/api/problems`、
+`/api/history?pid=P1000`、`/api/status`、`/api/problem/P1000`。题解 JSON 查询与 `--save` 分开执行。
+
+退出码：`0` 成功，`1` 配置／网络／编译／其他操作错误，`2` 本地测试失败，
+`3` 集合部分失败，`64` CLI 参数错误，`130` 评测／watch 被中断。
 
 ## 开发与发布
 

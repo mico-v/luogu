@@ -4,36 +4,28 @@ use anyhow::Result;
 use colored::Colorize;
 use std::fs;
 
-pub fn run(args: SolutionArgs) -> Result<()> {
-    storage::validate_problem_id(&args.pid)?;
+pub fn run(mut args: SolutionArgs) -> Result<()> {
+    args.pid = crate::target::problem_id(&args.pid)?;
+    anyhow::ensure!(
+        !crate::output::json() || !args.save,
+        "--format json cannot be combined with --save; use separate calls"
+    );
     let cfg = config::load()?;
     let base_dir = args
         .base_dir
         .as_deref()
         .unwrap_or_else(|| cfg.directories().problems());
     storage::migrate_legacy_problem_root(base_dir)?;
-    eprintln!(
+    crate::progress!(
         "{} Fetching solutions for {}...",
         "📝".cyan(),
         args.pid.cyan().bold()
     );
 
-    let data = match net::fetch_solutions(&args.pid, args.page) {
-        Ok(d) => d,
-        Err(e) => {
-            let msg = format!("{:#}", e);
-            if msg.contains("401") || msg.contains("not publicly accessible") {
-                println!(
-                    "{} Solutions for {} are not publicly accessible.",
-                    "🔒".normal(),
-                    args.pid.cyan()
-                );
-            } else {
-                println!("{} Failed to fetch solutions: {}", "✗".red(), e);
-            }
-            return Ok(());
-        }
-    };
+    let data = net::fetch_solutions(&args.pid, args.page)?;
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let solutions = &data.solutions.result;
     let total = data.solutions.count;
 

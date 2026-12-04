@@ -33,16 +33,35 @@ pub fn load_problem_map() -> Result<BTreeMap<String, ProblemRecord>> {
     Ok(map)
 }
 
-pub fn save_problem_map(map: &BTreeMap<String, ProblemRecord>) -> Result<()> {
+/// Merge only changed records under a cross-process lock; never save a stale snapshot.
+pub fn upsert_problem_records(records: impl IntoIterator<Item = ProblemRecord>) -> Result<()> {
     let dir = ensure_app_dir()?;
-    let path = dir.join(PROBLEMS_FILE);
-    let text = serde_json::to_string_pretty(map)?;
-    atomic_write(&path, format!("{text}\n").as_bytes())?;
-    Ok(())
+    let _guard = lock(&dir.join("metadata.lock"))?;
+    let mut map = load_problem_map()?;
+    for record in records {
+        map.insert(record.pid.clone(), record);
+    }
+    let text = serde_json::to_vec_pretty(&map)?;
+    atomic_write(&dir.join(PROBLEMS_FILE), &text)
+}
+
+/// OS advisory lock is released even on panic/process termination.
+pub fn lock(path: &Path) -> Result<std::fs::File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("open lock {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("lock {}", path.display()))?;
+    Ok(file)
 }
 
 pub fn append_judge_log(entry: &JudgeLogEntry) -> Result<()> {
     let dir = ensure_app_dir()?;
+    let _guard = lock(&dir.join("history.lock"))?;
     let path = dir.join(LOG_FILE);
     let mut file = OpenOptions::new()
         .create(true)
@@ -54,6 +73,10 @@ pub fn append_judge_log(entry: &JudgeLogEntry) -> Result<()> {
 }
 
 pub fn read_judge_logs(limit: usize) -> Result<Vec<JudgeLogEntry>> {
+    read_judge_logs_filtered(limit, None)
+}
+
+pub fn read_judge_logs_filtered(limit: usize, pid: Option<&str>) -> Result<Vec<JudgeLogEntry>> {
     let path = app_dir()?.join(LOG_FILE);
     if limit == 0 || !path.exists() {
         return Ok(Vec::new());
@@ -74,6 +97,9 @@ pub fn read_judge_logs(limit: usize) -> Result<Vec<JudgeLogEntry>> {
             Ok(v) => v,
             Err(_) => continue,
         };
+        if pid.is_some_and(|pid| !entry.pid.eq_ignore_ascii_case(pid)) {
+            continue;
+        }
         if entries.len() == limit {
             entries.pop_front();
         }
@@ -148,7 +174,7 @@ fn migrate_problem_root(legacy_dir: &Path, current_dir: &Path) -> Result<()> {
     }
 
     if current_dir.exists() {
-        eprintln!(
+        crate::progress!(
             "warning: both {} and {} exist; merge the legacy directory manually to avoid duplicate workspaces",
             legacy_dir.display(),
             current_dir.display()
@@ -163,6 +189,21 @@ fn migrate_problem_root(legacy_dir: &Path, current_dir: &Path) -> Result<()> {
             current_dir.display()
         )
     })
+}
+
+/// GCC on Windows does not consistently accept std's verbatim path prefix.
+pub fn compiler_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 [package]
 name = "luogu"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Read-only Luogu problem manager and local C++ practice CLI"
+rust-version = "1.89"
+description = "Read-only Luogu problem manager and local multi-language practice CLI"
 repository = "https://github.com/mico-v/luogu"
 readme = "README.md"
 publish = false
@@ -15,6 +16,8 @@ path = "src/main.rs"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4.5"
+ctrlc = { version = "3.5", features = ["termination"] }
 colored = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

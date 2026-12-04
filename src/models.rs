@@ -20,6 +20,8 @@ pub struct ProblemRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JudgeCompileInfo {
+    #[serde(default)]
+    pub cached: bool,
     pub success: bool,
     pub elapsed_seconds: f64,
     pub stderr: String,
@@ -35,6 +37,12 @@ pub struct JudgeTestResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JudgeLogEntry {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub skipped_count: usize,
     pub timestamp: String,
     pub pid: String,
     pub status: String,
@@ -62,7 +70,7 @@ pub struct ParsedProblem {
 
 // ── API wrapper types ───────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LentilleResponse<T> {
     pub data: T,
     pub user: Option<serde_json::Value>,
@@ -70,7 +78,7 @@ pub struct LentilleResponse<T> {
     pub time: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DataResponse<T> {
     pub currentData: T,
     pub code: i64,
@@ -78,7 +86,7 @@ pub struct DataResponse<T> {
 
 // ── Problem API ─────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemData {
     pub problem: ProblemDetails,
     pub bookmarked: bool,
@@ -89,7 +97,7 @@ pub struct ProblemData {
     pub canEdit: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemDetails {
     pub pid: String,
     #[serde(alias = "name")]
@@ -106,7 +114,7 @@ pub struct ProblemDetails {
     pub wantsTranslation: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemContent {
     pub name: String,
     pub background: Option<String>,
@@ -116,13 +124,13 @@ pub struct ProblemContent {
     pub hint: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemLimits {
     pub time: Vec<i64>,
     pub memory: Vec<i64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProblemSummary {
     pub pid: String,
     #[serde(alias = "name")]
@@ -132,7 +140,7 @@ pub struct ProblemSummary {
     pub ptype: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemListParams {
     pub page: Option<i64>,
     pub keyword: Option<String>,
@@ -144,14 +152,14 @@ pub struct ProblemListParams {
     pub order: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemListData {
     pub result: Vec<LegacyProblemWithStatus>,
     pub count: i64,
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LegacyProblemSummary {
     pub pid: String,
     pub title: String,
@@ -159,7 +167,7 @@ pub struct LegacyProblemSummary {
     pub fullScore: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LegacyProblem {
     pub pid: String,
     #[serde(alias = "name")]
@@ -171,13 +179,13 @@ pub struct LegacyProblem {
     pub flag: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct MaybeProblemStatus {
     pub submitted: Option<bool>,
     pub accepted: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LegacyProblemWithStatus {
     pub pid: String,
     #[serde(alias = "name")]
@@ -194,13 +202,13 @@ pub struct LegacyProblemWithStatus {
 
 // ── Training API ────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetData {
     pub training: ProblemSetDetails,
     pub canEdit: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetDetails {
     pub id: i64,
     pub name: String,
@@ -215,19 +223,19 @@ pub struct ProblemSetDetails {
     pub problems: Vec<LegacyProblem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetProblemList {
     pub result: Vec<ProblemSetProblemEntry>,
     pub count: i64,
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetProblemEntry {
     pub problem: LegacyProblem,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetListParams {
     pub page: Option<i64>,
     pub keyword: Option<String>,
@@ -235,14 +243,14 @@ pub struct ProblemSetListParams {
     pub ptype: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetListData {
     pub trainings: ProblemSetList,
     #[serde(alias = "acceptedCounts")]
     pub acCounts: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSetList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<ProblemSet>,
@@ -250,7 +258,7 @@ pub struct ProblemSetList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProblemSet {
     pub id: i64,
     pub name: String,
@@ -263,7 +271,7 @@ pub struct ProblemSet {
 
 // ── Contest API ─────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestData {
     pub contest: ContestDetails,
     pub contestProblems: Option<Vec<ContestProblemEntry>>,
@@ -271,7 +279,7 @@ pub struct ContestData {
     pub joined: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestDetails {
     pub id: i64,
     pub name: String,
@@ -287,13 +295,13 @@ pub struct ContestDetails {
     pub eloThreshold: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestProblemEntry {
     pub score: i64,
     pub problem: ProblemSummary,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestListParams {
     pub page: Option<i64>,
     pub name: Option<String>,
@@ -302,12 +310,12 @@ pub struct ContestListParams {
     pub public: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestListData {
     pub contests: ContestList,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<ContestSummary>,
@@ -315,7 +323,7 @@ pub struct ContestList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ContestSummary {
     pub id: i64,
     pub name: String,
@@ -330,7 +338,7 @@ pub struct ContestSummary {
 
 // ── User API ────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UserData {
     pub user: UserDetails,
     pub elo: Vec<EloRating>,
@@ -338,7 +346,7 @@ pub struct UserData {
     pub dailyCounts: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UserDetails {
     pub uid: i64,
     pub name: String,
@@ -359,14 +367,14 @@ pub struct UserDetails {
     pub submittedProblemCount: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GuRating {
     pub rating: i64,
     pub time: i64,
     pub scores: GuRatingScores,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GuRatingScores {
     pub rating: i64,
     pub social: i64,
@@ -376,7 +384,7 @@ pub struct GuRatingScores {
     pub prize: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EloRating {
     pub rating: i64,
     pub time: i64,
@@ -386,12 +394,12 @@ pub struct EloRating {
     pub contest: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UserSearchResult {
     pub users: Vec<Option<UserSummary>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct UserSummary {
     pub uid: i64,
     pub name: String,
@@ -406,13 +414,13 @@ pub struct UserSummary {
 
 // ── Solution API ────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SolutionsData {
     pub solutions: SolutionList,
     pub problem: ProblemSummary,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SolutionList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<ArticleDetails>,
@@ -420,7 +428,7 @@ pub struct SolutionList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ArticleDetails {
     pub lid: String,
     pub title: String,
@@ -434,12 +442,12 @@ pub struct ArticleDetails {
 
 // ── Record API ──────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordListData {
     pub records: RecordList,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<RecordBase>,
@@ -447,7 +455,7 @@ pub struct RecordList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordBase {
     pub id: i64,
     pub status: i64,
@@ -462,14 +470,14 @@ pub struct RecordBase {
     pub user: Option<UserSummary>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordData {
     pub record: RecordDetails,
     pub testCaseGroup: serde_json::Value,
     pub showStatus: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordDetails {
     pub id: i64,
     pub status: i64,
@@ -486,21 +494,21 @@ pub struct RecordDetails {
     pub contest: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordStatus {
     pub compileResult: Option<CompileResult>,
     pub judgeResult: Option<JudgeResult>,
     pub version: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CompileResult {
     pub success: bool,
     pub message: Option<String>,
     pub opt2: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct JudgeResult {
     pub subtasks: serde_json::Value,
     pub finishedCaseCount: i64,
@@ -510,7 +518,7 @@ pub struct JudgeResult {
     pub score: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RecordListParams {
     pub page: Option<i64>,
     pub pid: Option<String>,
@@ -521,14 +529,14 @@ pub struct RecordListParams {
 
 // ── Tags API ────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TagsResponse {
     pub tags: Vec<Tag>,
     pub types: Vec<TagType>,
     pub version: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Tag {
     pub id: i64,
     pub name: String,
@@ -537,7 +545,7 @@ pub struct Tag {
     pub parent: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TagType {
     pub id: i64,
     pub name: String,
@@ -546,12 +554,12 @@ pub struct TagType {
 
 // ── Ranking API ─────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RankingData {
     pub ranking: RankingList,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RankingList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<GuRatingDetails>,
@@ -559,7 +567,7 @@ pub struct RankingList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GuRatingDetails {
     pub user: UserSummary,
     pub rating: i64,
@@ -567,12 +575,12 @@ pub struct GuRatingDetails {
     pub scores: GuRatingScores,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EloRankingData {
     pub ranking: EloRankingList,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EloRankingList {
     #[serde(deserialize_with = "deserialize_list_result")]
     pub result: Vec<EloRatingDetails>,
@@ -580,7 +588,7 @@ pub struct EloRankingList {
     pub perPage: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EloRatingDetails {
     pub user: UserSummary,
     pub rating: i64,
@@ -592,14 +600,14 @@ pub struct EloRatingDetails {
 
 // ── Config API ──────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConfigResponse {
     pub codeLanguages: serde_json::Value,
     pub problemDifficulty: Vec<DifficultyInfo>,
     pub recordStatus: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DifficultyInfo {
     pub id: i64,
     pub name: String,

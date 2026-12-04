@@ -57,8 +57,10 @@ class ReleaseTests(unittest.TestCase):
                 binary = next(member for member in handle.getmembers() if member.name.endswith("/luogu"))
                 self.assertTrue(binary.mode & 0o111)
                 self.assertTrue(any(n.endswith("/examples/luogu_config.json") for n in handle.getnames()))
+                self.assertEqual(sum("/completions/" in n for n in handle.getnames()), 4)
         with zipfile.ZipFile(next(out.glob("*.zip"))) as handle:
             self.assertTrue(any(n.endswith("/luogu.exe") for n in handle.namelist()))
+            self.assertEqual(sum("/completions/" in n for n in handle.namelist()), 4)
         (out / "unexpected.zip").write_bytes(b"extra")
         with self.assertRaises(AssertionError): release.checksums(out)
 

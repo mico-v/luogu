@@ -3,9 +3,12 @@ use anyhow::Result;
 use colored::Colorize;
 
 pub fn run() -> Result<()> {
-    eprintln!("{} Fetching tags...", "🏷".cyan());
+    crate::progress!("{} Fetching tags...", "🏷".cyan());
 
     let data = net::fetch_tags()?;
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let tags = &data.tags;
     let types = &data.types;
 

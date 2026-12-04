@@ -55,7 +55,24 @@ jobs:
         run: |
           New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force | Out-Null
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Type DWord -Value 1
+      - name: Locate Windows GCC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command g++ -ErrorAction SilentlyContinue)) {
+            $gcc = @('C:\mingw64\bin', 'C:\msys64\ucrt64\bin', 'C:\msys64\mingw64\bin') | Where-Object { Test-Path "$_\g++.exe" } | Select-Object -First 1
+            if (-not $gcc) { throw 'g++ is required for real Windows judging tests' }
+            $gcc | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: Require real language tools
+        shell: bash
+        run: |
+          g++ --version
+          python --version
+          rustc --version
       - run: cargo test --locked --all-targets
+        env:
+          LUOGU_REQUIRE_TOOLS: '1'
       - run: cargo build --locked
       - name: CLI smoke test
         shell: bash
@@ -63,3 +80,15 @@ jobs:
           target/debug/luogu --version
           target/debug/luogu --help
           target/debug/luogu --workspace "$RUNNER_TEMP/luogu-ci" config check
+
+  msrv:
+    name: Minimum Rust 1.89
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.89.0'
+      - run: cargo check --locked --all-targets

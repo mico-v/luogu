@@ -10,3 +10,7 @@ pub mod solution;
 pub mod tags;
 pub mod training;
 pub mod user;
+
+pub mod completions;
+pub mod local;
+pub mod testcase;

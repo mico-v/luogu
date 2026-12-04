@@ -44,7 +44,12 @@ fn language_name(lang: i64) -> &'static str {
     }
 }
 
-pub fn run(args: RecordArgs) -> Result<()> {
+pub fn run(mut args: RecordArgs) -> Result<()> {
+    args.pid = args
+        .pid
+        .as_deref()
+        .map(crate::target::problem_id)
+        .transpose()?;
     // If an ID is provided, show details
     if let Some(rid) = args.id {
         return show_record_detail(rid, args.source);
@@ -60,6 +65,9 @@ pub fn run(args: RecordArgs) -> Result<()> {
     };
 
     let data = net::fetch_record_list(&params)?;
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let records = &data.records.result;
     let total = data.records.count;
 
@@ -126,13 +134,16 @@ pub fn run(args: RecordArgs) -> Result<()> {
 }
 
 fn show_record_detail(rid: i64, show_source: bool) -> Result<()> {
-    eprintln!(
+    crate::progress!(
         "{} Fetching record {}...",
         "📋".cyan(),
         rid.to_string().bold()
     );
 
     let data = net::fetch_record_detail(rid)?;
+    if crate::output::json() {
+        return crate::output::emit(&data);
+    }
     let record = &data.record;
 
     println!();

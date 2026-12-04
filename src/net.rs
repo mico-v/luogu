@@ -96,7 +96,7 @@ fn get_public_response(url: &str, headers: &HeaderMap, query: &[(&str, &str)]) -
         .get(url)
         .headers(headers.clone())
         .query(query)
-        .send()
+        .send_retry()
         .with_context(|| format!("request {url}"))?;
 
     // Luogu's anti-bot layer redirects once while setting a short-lived C3VK
@@ -109,7 +109,7 @@ fn get_public_response(url: &str, headers: &HeaderMap, query: &[(&str, &str)]) -
                 .get(url)
                 .headers(retry_headers)
                 .query(query)
-                .send()
+                .send_retry()
                 .with_context(|| format!("retry public request {url}"));
         }
     }
@@ -130,7 +130,7 @@ fn get_json<T: DeserializeOwned>(client: &Client, url: &str, headers: &HeaderMap
     let resp = client
         .get(url)
         .headers(headers.clone())
-        .send()
+        .send_retry()
         .with_context(|| format!("GET {url}"))?
         .error_for_status()
         .with_context(|| format!("GET {url} status error"))?;
@@ -149,7 +149,7 @@ fn get_json_lentille<T: DeserializeOwned>(
         req = req.query(&[(*k, v)]);
     }
     let resp = req
-        .send()
+        .send_retry()
         .with_context(|| format!("GET {url}"))?
         .error_for_status()
         .with_context(|| format!("GET {url} status error"))?;
@@ -210,7 +210,7 @@ fn get_lentille_data<T: DeserializeOwned>(url: &str, query: &[(&str, String)]) -
         req = req.query(&[(*k, v)]);
     }
     let resp = req
-        .send()
+        .send_retry()
         .with_context(|| format!("GET {url}"))?
         .error_for_status()
         .with_context(|| format!("GET {url} status error"))?;
@@ -233,7 +233,7 @@ fn get_lentille_data<T: DeserializeOwned>(url: &str, query: &[(&str, String)]) -
 pub fn warm_up(client: &Client) -> Result<()> {
     client
         .get(format!("{BASE_URL}/"))
-        .send()
+        .send_retry()
         .context("warm up request")?
         .error_for_status()
         .context("warm up failed")?;
@@ -530,7 +530,7 @@ pub fn fetch_problem_list(
         .get(&url)
         .headers(headers)
         .query(&query_refs)
-        .send()
+        .send_retry()
         .context("request problem list")?
         .error_for_status()
         .context("problem list status error")?;
@@ -654,7 +654,7 @@ pub fn fetch_contest_list(
         .get(&url)
         .headers(headers)
         .query(&query_refs)
-        .send()
+        .send_retry()
         .context("request contest list")?
         .error_for_status()
         .context("contest list status error")?;
@@ -684,7 +684,7 @@ pub fn search_user(keyword: &str) -> Result<UserSearchResult> {
     let resp = client
         .get(&url)
         .query(&[("keyword", keyword)])
-        .send()
+        .send_retry()
         .context("search user")?
         .error_for_status()
         .context("search user status error")?;
@@ -702,7 +702,7 @@ pub fn fetch_solutions(pid: &str, page: i64) -> Result<SolutionsData> {
         .get(&url)
         .headers(headers)
         .query(&[("page", page.to_string())])
-        .send()
+        .send_retry()
         .with_context(|| format!("request solutions for {pid}"))?;
     let status = resp.status();
     ensure_public_response(status, &format!("solutions for {pid}"))?;
@@ -747,7 +747,7 @@ pub fn fetch_record_list(params: &RecordListParams) -> Result<RecordListData> {
         .get(&url)
         .headers(headers)
         .query(&query_refs)
-        .send()
+        .send_retry()
         .context("request record list")?;
     ensure_public_response(resp.status(), "record list")?;
     let text = resp.text().context("read record list response")?;
@@ -790,7 +790,7 @@ pub fn fetch_record_detail(id: i64) -> Result<RecordData> {
     let resp = client
         .get(&url)
         .headers(headers)
-        .send()
+        .send_retry()
         .context("request record detail")?;
     ensure_public_response(resp.status(), &format!("record {id}"))?;
     let text = resp.text().context("read record detail response")?;
@@ -813,7 +813,7 @@ pub fn fetch_tags() -> Result<TagsResponse> {
     let url = format!("{BASE_URL}/_lfe/tags");
     let resp = client
         .get(&url)
-        .send()
+        .send_retry()
         .context("request tags")?
         .error_for_status()
         .context("tags status error")?;
@@ -831,7 +831,7 @@ pub fn fetch_gu_ranking(page: i64) -> Result<RankingData> {
         .get(&url)
         .headers(headers)
         .query(&[("page", page.to_string())])
-        .send()
+        .send_retry()
         .context("request gu ranking")?
         .error_for_status()
         .context("gu ranking status error")?;
@@ -851,7 +851,7 @@ pub fn fetch_elo_ranking(page: i64) -> Result<EloRankingData> {
         .get(&url)
         .headers(headers)
         .query(&[("page", page.to_string())])
-        .send()
+        .send_retry()
         .context("request elo ranking")?
         .error_for_status()
         .context("elo ranking status error")?;
@@ -870,7 +870,7 @@ pub fn fetch_config() -> Result<ConfigResponse> {
     let url = format!("{BASE_URL}/_lfe/config");
     let resp = client
         .get(&url)
-        .send()
+        .send_retry()
         .context("request config")?
         .error_for_status()
         .context("config status error")?;
@@ -895,5 +895,124 @@ where
             .map_err(Error::custom),
         serde_json::Value::Object(_) => Ok(Vec::new()),
         _ => Err(Error::custom("expected array or object for list result")),
+    }
+}
+
+/// All read-only requests share the same finite retry policy.
+trait RetryRequest {
+    fn send_retry(self) -> anyhow::Result<reqwest::blocking::Response>;
+}
+impl RetryRequest for reqwest::blocking::RequestBuilder {
+    fn send_retry(self) -> anyhow::Result<reqwest::blocking::Response> {
+        retry_request(self, &crate::config::load()?.network)
+    }
+}
+fn retry_request(
+    request: reqwest::blocking::RequestBuilder,
+    cfg: &crate::config::NetworkConfig,
+) -> anyhow::Result<reqwest::blocking::Response> {
+    for attempt in 0..=cfg.retries {
+        let request = request
+            .try_clone()
+            .ok_or_else(|| anyhow::anyhow!("request cannot be retried"))?;
+        let result = request.send();
+        let transient = match &result {
+            Ok(r) => retryable_status(r.status().as_u16()),
+            Err(e) => e.is_timeout() || e.is_connect() || e.is_body(),
+        };
+        if !transient || attempt == cfg.retries {
+            return result.map_err(Into::into);
+        }
+        let retry_after = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.headers().get(reqwest::header::RETRY_AFTER))
+            .and_then(|h| h.to_str().ok())
+            .and_then(retry_after_seconds);
+        if retry_after.is_some_and(|s| s > cfg.max_retry_delay_seconds) {
+            // Never retry earlier than the server permits; report the response instead.
+            return result.map_err(Into::into);
+        }
+        let delay = retry_after
+            .map(std::time::Duration::from_secs)
+            .unwrap_or_else(|| {
+                std::time::Duration::from_millis(
+                    cfg.retry_delay_ms
+                        .saturating_mul(1u64 << attempt)
+                        .min(cfg.max_retry_delay_seconds * 1000),
+                )
+            });
+        crate::progress!(
+            "Temporary network failure; retry {}/{} in {:.1}s",
+            attempt + 1,
+            cfg.retries,
+            delay.as_secs_f64()
+        );
+        std::thread::sleep(delay);
+    }
+    unreachable!()
+}
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+fn retry_after_seconds(value: &str) -> Option<u64> {
+    value.parse().ok().or_else(|| {
+        chrono::DateTime::parse_from_rfc2822(value).ok().map(|d| {
+            ((d.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                .num_milliseconds()
+                .max(0) as u64)
+                .div_ceil(1000)
+        })
+    })
+}
+#[cfg(test)]
+mod retry_tests {
+    #[test]
+    fn retry_policy_is_finite_and_does_not_retry_permission_errors() {
+        for status in [429, 500, 502, 503, 504] {
+            assert!(super::retryable_status(status));
+        }
+        for status in [200, 301, 400, 401, 403, 404, 422] {
+            assert!(!super::retryable_status(status));
+        }
+        assert_eq!(super::retry_after_seconds("3"), Some(3));
+        assert_eq!(super::retry_after_seconds("nonsense"), None);
+    }
+
+    #[test]
+    fn transient_http_status_is_retried_but_permission_errors_are_not() {
+        use std::io::{Read, Write};
+        for statuses in [vec![429, 503, 200], vec![403]] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let expected = statuses.len();
+            let thread = std::thread::spawn(move || {
+                for code in statuses {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut request = [0u8; 4096];
+                    let _ = socket.read(&mut request);
+                    write!(socket,"HTTP/1.1 {code} Test\r\nContent-Length: 2\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{{}}").unwrap();
+                }
+            });
+            let cfg = crate::config::NetworkConfig {
+                retries: 3,
+                retry_delay_ms: 0,
+                ..Default::default()
+            };
+            let response = super::retry_request(
+                reqwest::blocking::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .get(url),
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                if expected == 1 { 403 } else { 200 }
+            );
+            thread.join().unwrap();
+        }
     }
 }

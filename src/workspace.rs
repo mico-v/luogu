@@ -67,8 +67,11 @@ pub fn global_config_path() -> Result<PathBuf> {
 fn read_layer(path: &Path) -> Result<Value> {
     let text =
         fs::read_to_string(path).with_context(|| format!("read config {}", path.display()))?;
-    let mut value: Value =
+    let value: Value =
         serde_json::from_str(&text).with_context(|| format!("parse config {}", path.display()))?;
+    normalize_layer(value, path)
+}
+fn normalize_layer(mut value: Value, path: &Path) -> Result<Value> {
     if !value.is_object() {
         return Err(anyhow!("config {} must be a JSON object", path.display()));
     }
@@ -124,14 +127,31 @@ fn resolve(
     explicit: Option<&Path>,
     global_path: &Path,
 ) -> Result<Runtime> {
-    let global = if global_path.is_file() {
-        Some(read_layer(global_path)?)
+    resolve_overridden(cwd, workspace, explicit, global_path, None)
+}
+fn selected_layer(path: &Path, replacement: Option<(&Path, &Value)>) -> Result<Value> {
+    if let Some((selected, value)) = replacement {
+        if selected == path {
+            return normalize_layer(value.clone(), path);
+        }
+    }
+    read_layer(path)
+}
+fn resolve_overridden(
+    cwd: &Path,
+    workspace: Option<&Path>,
+    explicit: Option<&Path>,
+    global_path: &Path,
+    replacement: Option<(&Path, &Value)>,
+) -> Result<Runtime> {
+    let global = if global_path.is_file() || replacement.is_some_and(|(p, _)| p == global_path) {
+        Some(selected_layer(global_path, replacement)?)
     } else {
         None
     };
     let explicit = explicit.map(|p| absolute(p, cwd)).transpose()?;
     if let Some(path) = &explicit {
-        if !path.is_file() {
+        if !path.is_file() && replacement.is_none_or(|(p, _)| p != path) {
             return Err(anyhow!("explicit config not found: {}", path.display()));
         }
     }
@@ -178,7 +198,7 @@ fn resolve(
         merge(&mut value, serde_json::json!({"judge": legacy}));
     }
     if let Some(path) = &project_config {
-        let project = read_layer(path)?;
+        let project = selected_layer(path, replacement)?;
         if project.get("workspace").is_some() {
             return Err(anyhow!(
                 "workspace is only allowed in global config; use --workspace for a project"
@@ -220,7 +240,45 @@ pub fn runtime() -> Result<&'static Runtime> {
 
 pub fn run(command: &ConfigCommand, cli: &Cli) -> Result<()> {
     match command {
-        ConfigCommand::Path => println!("{}", global_config_path()?.display()),
+        ConfigCommand::Get { key } => {
+            let mut value = runtime()?.config.effective_json();
+            value["workspace"] = serde_json::to_value(&runtime()?.workspace)?;
+            for part in key.split('.') {
+                value = value
+                    .get(part)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("unknown config key: {key}"))?;
+            }
+            if crate::output::json() {
+                crate::output::emit(&value)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            }
+        }
+        ConfigCommand::Set { key, value, global } => mutate_config(key, Some(value), *global)?,
+        ConfigCommand::Unset { key, global } => mutate_config(key, None, *global)?,
+        ConfigCommand::Edit { global } => {
+            let rt = runtime()?;
+            let path = if *global {
+                global_config_path()?
+            } else {
+                rt.project_config
+                    .clone()
+                    .unwrap_or_else(|| rt.workspace.join(PROJECT_CONFIG))
+            };
+            crate::commands::local::open_path(&path)?;
+            if crate::output::json() {
+                crate::output::emit(&serde_json::json!({"edited":path}))?;
+            }
+        }
+        ConfigCommand::Path => {
+            let path = global_config_path()?;
+            if crate::output::json() {
+                crate::output::emit(&path)?;
+            } else {
+                println!("{}", path.display());
+            }
+        }
         ConfigCommand::Init { global } => {
             if *global && cli.config.is_some() {
                 return Err(anyhow!("--config cannot be used with config init --global"));
@@ -255,23 +313,112 @@ pub fn run(command: &ConfigCommand, cli: &Cli) -> Result<()> {
                     )
                 })?;
             writeln!(file, "{}", serde_json::to_string_pretty(&value)?)?;
-            println!("Created {}", path.display());
+            if crate::output::json() {
+                crate::output::emit(&serde_json::json!({"created":path}))?;
+            } else {
+                println!("Created {}", path.display());
+            }
         }
         ConfigCommand::Show => {
             let rt = runtime()?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "workspace": rt.workspace, "global_config": rt.global_config,
-                    "project_config": rt.project_config, "legacy_judge_config": rt.legacy_judge,
-                    "config": rt.config.effective_json(),
-                }))?
-            );
+            let data = serde_json::json!({"workspace":rt.workspace,"global_config":rt.global_config,"project_config":rt.project_config,"legacy_judge_config":rt.legacy_judge,"config":rt.config.effective_json()});
+            if crate::output::json() {
+                crate::output::emit(&data)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+            }
         }
         ConfigCommand::Check => {
             let rt = runtime()?;
-            println!("Configuration OK (workspace: {})", rt.workspace.display());
+            if crate::output::json() {
+                crate::output::emit(&serde_json::json!({"valid":true,"workspace":rt.workspace}))?;
+            } else {
+                println!("Configuration OK (workspace: {})", rt.workspace.display());
+            }
         }
+    }
+    Ok(())
+}
+
+fn mutate_config(key: &str, value: Option<&String>, global: bool) -> Result<()> {
+    let rt = runtime()?;
+    let path = if global {
+        global_config_path()?
+    } else {
+        rt.project_config
+            .clone()
+            .unwrap_or_else(|| rt.workspace.join(PROJECT_CONFIG))
+    };
+    fs::create_dir_all(path.parent().unwrap())?;
+    let _lock = crate::storage::lock(&path.with_extension("json.lock"))?;
+    let mut layer: Value = if path.exists() {
+        serde_json::from_slice(&fs::read(&path)?)?
+    } else {
+        serde_json::json!({})
+    };
+    let keys: Vec<_> = key.split('.').collect();
+    anyhow::ensure!(!keys.iter().any(|k| k.is_empty()), "empty config key");
+    anyhow::ensure!(
+        global || keys[0] != "workspace",
+        "workspace is only allowed in global config"
+    );
+    let mut current = &mut layer;
+    for part in &keys[..keys.len() - 1] {
+        if current.get(part).is_none() {
+            current
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("not an object: {part}"))?
+                .insert(part.to_string(), serde_json::json!({}));
+        }
+        current = current.get_mut(part).unwrap();
+    }
+    let object = current
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("key parent is not an object"))?;
+    if let Some(value) = value {
+        object.insert(
+            keys.last().unwrap().to_string(),
+            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone())),
+        );
+    } else {
+        anyhow::ensure!(
+            object.remove(*keys.last().unwrap()).is_some(),
+            "key not set in this layer: {key}"
+        );
+    }
+    config::validate_layer(&layer)?;
+    if global {
+        if let Some(workspace) = layer.get("workspace") {
+            let workspace = workspace
+                .as_str()
+                .ok_or_else(|| anyhow!("workspace must be a string"))?;
+            anyhow::ensure!(!workspace.trim().is_empty(), "workspace cannot be empty");
+            let root = absolute(Path::new(workspace), path.parent().unwrap())?;
+            anyhow::ensure!(
+                !root.exists() || root.is_dir(),
+                "workspace must be a directory"
+            );
+        }
+    }
+    // Re-resolve with this layer replaced, not merged into the old effective snapshot.
+    // This also validates inherited values exposed by unset and keeps origin-relative paths.
+    config::from_value(normalize_layer(layer.clone(), &path)?, &rt.workspace)?;
+    resolve_overridden(
+        &rt.workspace,
+        Some(&rt.workspace),
+        if global {
+            rt.project_config.as_deref()
+        } else {
+            Some(&path)
+        },
+        &global_config_path()?,
+        Some((&path, &layer)),
+    )?;
+    crate::storage::atomic_write(&path, &serde_json::to_vec_pretty(&layer)?)?;
+    if crate::output::json() {
+        crate::output::emit(&serde_json::json!({"path":path,"key":key,"changed":true}))?;
+    } else {
+        println!("Updated {}: {key}", path.display());
     }
     Ok(())
 }
