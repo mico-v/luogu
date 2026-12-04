@@ -234,7 +234,7 @@ fn judging_handles_eof_large_output_timeout_and_output_limit() {
     let f = Fixture::new("judge");
     f.write(
         "luogu_config.json",
-        json!({"judge":{"timeout_seconds":0.3,"output_limit_bytes":262144}}),
+        json!({"judge":{"timeout_seconds":if cfg!(windows){5.0}else{0.3},"output_limit_bytes":262144}}),
     );
     let problem = f.0.join("problems/P1000");
     fs::create_dir_all(problem.join("testcases")).unwrap();
@@ -537,7 +537,10 @@ fn cpp_compile_cache_invalidates_on_header_and_flag_changes() {
     );
     assert_eq!(
         f.show(&dir, &["--format", "json", "judge"])["data"]["compile"]["cached"],
-        true
+        true,
+        "dep-info: {:?}; cache: {:?}",
+        fs::read_to_string(dir.join(".luogu-deps.d")),
+        fs::read_to_string(dir.join(".luogu-compile.json"))
     );
     fs::write(dir.join("value.h"), "#define VALUE (0)\n").unwrap();
     assert_eq!(

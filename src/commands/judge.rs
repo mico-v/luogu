@@ -125,13 +125,18 @@ fn dependency_paths(text: &str, cwd: &Path) -> Option<Vec<PathBuf>> {
     let (_, rest) = text.lines().next()?.split_once(": ")?;
     let mut paths = Vec::new();
     let mut token = String::new();
-    let mut escape = false;
-    for c in rest.chars().chain(std::iter::once(' ')) {
-        if escape {
-            token.push(c);
-            escape = false;
-        } else if c == '\\' {
-            escape = true;
+    let mut chars = rest.chars().chain(std::iter::once(' ')).peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            // Make escapes spaces/backslashes/#; ordinary Windows separators are literal.
+            if chars
+                .peek()
+                .is_some_and(|next| next.is_whitespace() || matches!(next, '\\' | '#' | ':'))
+            {
+                token.push(chars.next().unwrap());
+            } else {
+                token.push(c);
+            }
         } else if c.is_whitespace() {
             if !token.is_empty() {
                 paths.push(cwd.join(&token));
@@ -613,5 +618,18 @@ mod tests {
         .unwrap();
         assert_eq!(p.len(), 3);
         assert!(p[1].ends_with("include space.h"));
+    }
+    #[test]
+    fn dependency_paths_preserve_windows_separators_and_escaped_spaces() {
+        let paths = super::dependency_paths(
+            r"C:\work\out.exe: C:\work\main.cpp C:\work\include\ space.h",
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].to_string_lossy().ends_with(r"C:\work\main.cpp"));
+        assert!(paths[1]
+            .to_string_lossy()
+            .ends_with(r"C:\work\include space.h"));
     }
 }
