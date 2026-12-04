@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import tarfile
 import tempfile
 import unittest
@@ -55,7 +56,8 @@ class ReleaseTests(unittest.TestCase):
         for archive in out.glob("*.tar.gz"):
             with tarfile.open(archive) as handle:
                 binary = next(member for member in handle.getmembers() if member.name.endswith("/luogu"))
-                self.assertTrue(binary.mode & 0o111)
+                if os.name != "nt":
+                    self.assertTrue(binary.mode & 0o111)
                 self.assertTrue(any(n.endswith("/examples/luogu_config.json") for n in handle.getnames()))
                 self.assertEqual(sum("/completions/" in n for n in handle.getnames()), 4)
         with zipfile.ZipFile(next(out.glob("*.zip"))) as handle:
@@ -63,6 +65,23 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(sum("/completions/" in n for n in handle.namelist()), 4)
         (out / "unexpected.zip").write_bytes(b"extra")
         with self.assertRaises(AssertionError): release.checksums(out)
+
+    def test_completion_output_is_explicitly_utf8_even_on_non_utf8_hosts(self):
+        def output(args, **kwargs):
+            self.assertEqual(kwargs.get("encoding"), "utf-8")
+            return "luogu 1.2.3\n" if args[-1] == "--version" else "# 中文补全\n"
+        target = "x86_64-pc-windows-msvc"
+        binary = self.root / "target" / target / "release" / "luogu.exe"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+        with patch.object(release.subprocess, "check_output", side_effect=output), \
+             patch.object(release.subprocess, "run"):
+            release.package(target, self.root / "dist")
+        with zipfile.ZipFile(next((self.root / "dist").glob("*.zip"))) as archive:
+            completions = [name for name in archive.namelist() if "/completions/" in name]
+            self.assertEqual(len(completions), 4)
+            for name in completions:
+                self.assertEqual(archive.read(name).decode("utf-8"), "# 中文补全\n")
 
     def test_binary_version_is_smoke_tested(self):
         with patch.object(release.subprocess, "check_output", return_value="luogu 0.0.0\n"):

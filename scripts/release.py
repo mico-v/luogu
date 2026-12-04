@@ -19,7 +19,7 @@ TARGETS = {
 
 
 def version():
-    return tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    return tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 
 
 def check(tag=None):
@@ -27,10 +27,10 @@ def check(tag=None):
     assert re.fullmatch(r"\d+\.\d+\.\d+", ver), "release version must be X.Y.Z"
     if tag is not None:
         assert tag == f"v{ver}", f"tag {tag!r} does not match v{ver}"
-    lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
+    lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
     assert next(p["version"] for p in lock["package"] if p["name"] == "luogu") == ver, "Cargo.lock version mismatch"
-    assert f"## [{ver}]" in (ROOT / "CHANGELOG.md").read_text(), "missing changelog entry"
-    json.loads((ROOT / "examples/luogu_config.json").read_text())
+    assert f"## [{ver}]" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), "missing changelog entry"
+    json.loads((ROOT / "examples/luogu_config.json").read_text(encoding="utf-8"))
     print(f"Release metadata OK: v{ver}")
 
 
@@ -39,7 +39,7 @@ def package(target, out):
     assert target in TARGETS, f"unsupported target: {target}"
     binary = ROOT / "target" / target / "release" / ("luogu.exe" if "windows" in target else "luogu")
     # Each target is built on a native runner; smoke-test the actual packaged executable.
-    result = subprocess.check_output([str(binary), "--version"], text=True).strip()
+    result = subprocess.check_output([str(binary), "--version"], text=True, encoding="utf-8").strip()
     assert result == f"luogu {version()}", f"unexpected binary version: {result}"
     subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
     out.mkdir(parents=True, exist_ok=True)
@@ -52,7 +52,7 @@ def package(target, out):
         for shell, filename in [("bash", "luogu.bash"), ("zsh", "_luogu"),
                                 ("fish", "luogu.fish"), ("powershell", "luogu.ps1")]:
             path = Path(temp) / filename
-            path.write_text(subprocess.check_output([str(binary), "completions", shell], text=True), encoding="utf-8")
+            path.write_text(subprocess.check_output([str(binary), "completions", shell], text=True, encoding="utf-8"), encoding="utf-8", newline="\n")
             files.append((path, f"completions/{filename}"))
         if "windows" in target:
             archive = out / f"{name}.zip"
@@ -72,12 +72,12 @@ def checksums(out):
     files = sorted([*out.glob("*.tar.gz"), *out.glob("*.zip")])
     expected = {f"luogu-v{version()}-{t}.{'zip' if 'windows' in t else 'tar.gz'}" for t in TARGETS}
     assert {p.name for p in files} == expected, "release artifacts missing or unexpected"
-    with (out / "SHA256SUMS").open("w", newline="\n") as handle:
+    with (out / "SHA256SUMS").open("w", newline="\n", encoding="utf-8") as handle:
         for path in files:
             with path.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
             handle.write(f"{digest}  {path.name}\n")
-    changelog = (ROOT / "CHANGELOG.md").read_text()
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     entry = changelog.split(f"## [{version()}]", 1)[1].split("\n## [", 1)[0].strip()
     (out / "RELEASE_NOTES.md").write_text(
         f"# Luogu v{version()}\n\n{entry}\n\n"

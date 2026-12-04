@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.0] - 2026-12-04
+## [0.3.1] - 2026-12-04
 
 ### Added
 - Shared resumable single/training/contest downloads, per-problem completeness manifests, per-item collection checkpoints, and `--retry-failed`.
@@ -13,6 +13,7 @@
 - Safe read-only web dashboard with text-only metadata rendering, search/status filters, statement/result details, local collection progress, request errors, and a bounded HTTP worker pool.
 
 ### Fixed
+- Release tooling explicitly decodes CLI completions and metadata as UTF-8 on Windows; Unicode archive regression tests run on all CI platforms.
 - Fetch refresh/force never overwrites existing solution source; modified legacy/generated data is backed up before refresh. Custom tests are never touched by downloads.
 - Existing incomplete directories no longer falsely count as successful downloads; complete problems skip networking and repair metadata indexes. Partial collection failures exit with code 3.
 - Problem metadata read/merge/write and history appends are protected by cross-process locks. History filters normalize problem IDs/URLs and apply before limits.
@@ -23,6 +24,10 @@
 - Existing workspaces/configs/history remain readable. The first refresh creates a `.luogu-problem.json` manifest and preserves source; edited legacy samples are timestamp-backed-up.
 - Custom tests live in `.luogu-tests`; move personally maintained tests there with `testcase add`. `--force` refreshes generated files only; source reset is an explicit separate command.
 - Rust 1.89+ is required. `source` accepts C++/Python/Rust filenames, and internal `.luogu*` testcase directories are reserved.
+
+## [0.3.0] - 2026-12-04
+
+- Tag only: publication was blocked by Windows completion-script encoding. No public Release was created; use 0.3.1.
 
 ## [0.2.0] - 2026-12-04
 
