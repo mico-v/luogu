@@ -191,12 +191,7 @@ pub fn status(collection: Option<PathBuf>) -> Result<()> {
 pub fn status_data(collection: Option<&Path>) -> Result<Value> {
     let cfg = config::load()?;
     let map = storage::load_problem_map()?;
-    let mut latest = std::collections::BTreeMap::new();
-    for entry in storage::read_judge_logs(usize::MAX)? {
-        latest
-            .entry(entry.pid.to_ascii_uppercase())
-            .or_insert(entry);
-    }
+    let latest = storage::latest_judge_logs()?;
     let mut collections = Vec::new();
     let mut selected = None;
     let dirs = if let Some(path) = collection {

@@ -72,10 +72,6 @@ pub fn append_judge_log(entry: &JudgeLogEntry) -> Result<()> {
     Ok(())
 }
 
-pub fn read_judge_logs(limit: usize) -> Result<Vec<JudgeLogEntry>> {
-    read_judge_logs_filtered(limit, None)
-}
-
 pub fn read_judge_logs_filtered(limit: usize, pid: Option<&str>) -> Result<Vec<JudgeLogEntry>> {
     let path = app_dir()?.join(LOG_FILE);
     if limit == 0 || !path.exists() {
@@ -106,6 +102,22 @@ pub fn read_judge_logs_filtered(limit: usize, pid: Option<&str>) -> Result<Vec<J
         entries.push_back(entry);
     }
     Ok(entries.into_iter().rev().collect())
+}
+
+/// Keep just one result per problem while streaming the entire history.
+/// Status pages must not materialize every historical testcase/diff in memory.
+pub fn latest_judge_logs() -> Result<BTreeMap<String, JudgeLogEntry>> {
+    let path = app_dir()?.join(LOG_FILE);
+    let mut latest = BTreeMap::new();
+    if !path.is_file() {
+        return Ok(latest);
+    }
+    for line in BufReader::new(std::fs::File::open(&path)?).lines() {
+        if let Ok(entry) = serde_json::from_str::<JudgeLogEntry>(&line?) {
+            latest.insert(entry.pid.to_ascii_uppercase(), entry);
+        }
+    }
+    Ok(latest)
 }
 
 /// Problem IDs are also directory names; never accept path traversal from CLI/API payloads.

@@ -134,3 +134,23 @@ pub fn run(
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
     })
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn timeout_terminates_descendants_in_the_process_group() {
+        let root = std::env::temp_dir().join(format!(
+            "luogu_tree_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "(sleep 1; echo survived > marker) & wait"]);
+        let result = super::run(&mut command, &root, None, 0.05, 4096).unwrap();
+        assert!(result.status.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(!root.join("marker").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
