@@ -13,6 +13,11 @@ impl Fixture {
             chrono::Utc::now().timestamp_nanos_opt().unwrap()
         ));
         fs::create_dir_all(&root).unwrap();
+        // macOS temp_dir may use /var while current_dir reports /private/var.
+        // Keep expected paths physical, just like a child process's cwd.
+        // Windows canonicalization adds a verbatim prefix that cwd doesn't use.
+        #[cfg(unix)]
+        let root = fs::canonicalize(root).unwrap();
         Self(root)
     }
     fn command(&self, cwd: &Path) -> Command {

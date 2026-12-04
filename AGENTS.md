@@ -8,7 +8,9 @@ This is a Rust 2021 CLI for fetching, judging, and managing Luogu problems.
 - `src/cli.rs` defines the Clap command tree and argument structs.
 - `src/commands/` contains one module per command, such as `fetch.rs` and `judge.rs`.
 - `src/net.rs`, `src/models.rs`, `src/config.rs`, and `src/storage.rs` contain API access, Serde models, configuration, and persistence helpers.
-- `.luogu/`, `problem/`, `luogu_config.json`, and `judge_cpp.json` are local runtime data/configuration. `ref/` contains upstream Luogu API reference material, not application code.
+- `src/workspace.rs` resolves global/project configuration and workspace selection; it does not change the process cwd.
+- `.luogu/`, `problems/`, `training/`, `contest/`, `luogu_config.json`, and legacy `judge_cpp.json` are local runtime data/configuration. `ref/` contains upstream Luogu API reference material, not application code.
+- `examples/luogu_config.json` is the committed public configuration example. `.github/workflows/` contains CI and tag-driven Release workflows; `scripts/release.py` validates/packages release artifacts.
 
 ## Build, Test, and Development Commands
 
@@ -16,7 +18,8 @@ This is a Rust 2021 CLI for fetching, judging, and managing Luogu problems.
 - `cargo run -- fetch P1000` runs the CLI locally. Makefile shortcuts include `make run-fetch P=P1000` and `make run-judge P=P1000`.
 - `cargo test` runs the test suite.
 - `cargo fmt` formats Rust sources; use `cargo fmt -- --check` to verify formatting.
-- `cargo clippy --all-targets` checks common Rust issues.
+- `cargo clippy --locked --all-targets -- -D warnings` checks common Rust issues.
+- `make check` runs formatting, linting, Rust/Python tests, and release metadata checks (Python 3.11+).
 
 ## Coding Style & Naming Conventions
 
@@ -24,7 +27,7 @@ Follow standard `rustfmt` formatting and four-space indentation. Use `snake_case
 
 ## Testing Guidelines
 
-Tests currently use Rust's built-in `#[cfg(test)] mod tests` pattern, as in `src/config.rs`. Name tests by behavior, such as `default_testcase_names`, and run them with `cargo test`. No coverage threshold or CI test job is configured. Add tests for bug fixes and shared parsing/configuration logic; use fixtures instead of live Luogu API calls. Place future integration tests under `tests/`.
+Use Rust's built-in `#[cfg(test)] mod tests` pattern for units and `tests/cli.rs` for process-isolated CLI integration tests. Name tests by behavior, such as `default_testcase_names`. Run `cargo test --locked --all-targets` and `python3 -m unittest discover -s tests -p 'test_*.py'`. CI runs on Linux/macOS/Windows; Unix judge tests also exercise a C++ compiler. No coverage threshold is configured. Use fixtures instead of live Luogu API calls and do not mutate the developer's HOME, config, or process cwd in tests. Normalize Unix temporary fixture paths to account for macOS `/var` symlinks.
 
 ## Commit & Pull Request Guidelines
 
