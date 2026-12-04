@@ -100,7 +100,7 @@ pub fn run(args: ContestArgs) -> Result<()> {
     for entry in &problems {
         let pid = &entry.problem.pid;
         let title = &entry.problem.title;
-        let problem_path = storage::problem_dir(base_dir, pid);
+        let problem_path = storage::problem_dir(base_dir, pid)?;
 
         if problem_path.exists() && !args.force {
             println!(
@@ -167,7 +167,7 @@ pub fn run(args: ContestArgs) -> Result<()> {
         .join(cfg.naming().contest_name(cid, &contest.name)?);
     let mut prepared = 0usize;
     for entry in &problems {
-        let problem_path = storage::problem_dir(base_dir, &entry.problem.pid);
+        let problem_path = storage::problem_dir(base_dir, &entry.problem.pid)?;
         if !problem_path.exists() {
             continue;
         }

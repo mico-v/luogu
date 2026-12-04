@@ -1,10 +1,10 @@
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Project-level config file (created on first use if missing).
+/// Project-level config file, created only by explicit `config init`.
 const CONFIG_FILE: &str = "luogu_config.json";
 
 // Defaults follow the competitest.nvim convention:
@@ -46,7 +46,17 @@ fn default_name_format() -> String {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct ConfigFile {
+    #[serde(default)]
+    #[serde(rename = "workspace")]
+    _workspace: Option<PathBuf>,
+    #[serde(default)]
+    network: NetworkConfig,
+    #[serde(default)]
+    judge: JudgeConfig,
+    #[serde(default)]
+    server: ServerConfig,
     #[serde(default)]
     directories: DirectoriesConfigFile,
     #[serde(default)]
@@ -61,6 +71,7 @@ struct ConfigFile {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct DirectoriesConfigFile {
     problems: Option<PathBuf>,
     training: Option<PathBuf>,
@@ -70,6 +81,7 @@ struct DirectoriesConfigFile {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct NamingConfigFile {
     training: Option<String>,
     contest: Option<String>,
@@ -77,7 +89,7 @@ struct NamingConfigFile {
 }
 
 /// Templates used when naming generated collection directories and links.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct NamingConfig {
     training: String,
     contest: String,
@@ -109,7 +121,7 @@ impl NamingConfig {
 }
 
 /// Configurable workspace directory layout.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DirectoriesConfig {
     problems: PathBuf,
     training: PathBuf,
@@ -153,6 +165,7 @@ impl DirectoriesConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct TemplateConfig {
     /// Inline template source code. Takes priority over `path` when non-empty.
     #[serde(default)]
@@ -163,7 +176,8 @@ struct TemplateConfig {
 }
 
 /// Testcase storage settings, aligned with competitest.nvim conventions.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestcasesConfig {
     /// Subdirectory (relative to the problem dir) holding testcases.
     #[serde(default = "default_testcases_dir")]
@@ -220,8 +234,11 @@ impl TestcasesConfig {
 }
 
 /// Resolved project configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Config {
+    pub network: NetworkConfig,
+    pub judge: JudgeConfig,
+    pub server: ServerConfig,
     directories: DirectoriesConfig,
     naming: NamingConfig,
     template: Option<String>,
@@ -232,6 +249,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            network: NetworkConfig::default(),
+            judge: JudgeConfig::default(),
+            server: ServerConfig::default(),
             directories: DirectoriesConfig::default(),
             naming: NamingConfig::default(),
             template: None,
@@ -268,12 +288,11 @@ impl Config {
     }
 }
 
-fn config_path() -> PathBuf {
-    PathBuf::from(CONFIG_FILE)
-}
-
-fn default_config_text() -> Result<String> {
+pub fn default_config_text() -> Result<String> {
     let default = serde_json::json!({
+        "network": NetworkConfig::default(),
+        "judge": JudgeConfig::default(),
+        "server": ServerConfig::default(),
         "directories": {
             "problems": default_problems_dir(),
             "training": default_training_dir(),
@@ -299,31 +318,59 @@ fn default_config_text() -> Result<String> {
     Ok(format!("{}\n", serde_json::to_string_pretty(&default)?))
 }
 
-/// Load the project config, creating a default file when missing.
+/// All commands share a single validated snapshot of the selected configuration.
 pub fn load() -> Result<Config> {
-    let path = config_path();
-    if !path.exists() {
-        fs::write(&path, default_config_text()?)
-            .with_context(|| format!("write default {}", path.display()))?;
+    Ok(crate::workspace::runtime()?.config.clone())
+}
+
+pub fn validate_layer(value: &serde_json::Value) -> Result<()> {
+    serde_json::from_value::<ConfigFile>(value.clone()).context("invalid configuration fields")?;
+    Ok(())
+}
+
+pub fn validate_legacy_judge(value: &serde_json::Value) -> Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow!("judge_cpp.json must be an object"))?;
+    for key in object.keys() {
+        if !["compiler", "cpp_standard", "optimization", "extra_flags"].contains(&key.as_str()) {
+            return Err(anyhow!("unknown legacy judge option: {key}"));
+        }
     }
+    serde_json::from_value::<JudgeConfig>(value.clone()).context("invalid judge_cpp.json")?;
+    Ok(())
+}
 
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let file_cfg: ConfigFile =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-
-    let template = resolve_template(&file_cfg.template, &path)?;
+pub fn from_value(value: serde_json::Value, workspace: &Path) -> Result<Config> {
+    let file_cfg: ConfigFile = serde_json::from_value(value).context("parse configuration")?;
+    let template = resolve_template(&file_cfg.template, &workspace.join(CONFIG_FILE))?;
     let mut testcases = file_cfg.testcases;
-    let directories = resolve_directories(file_cfg.directories, testcases.directory());
-    testcases.directory = directories.testcases().to_string_lossy().into_owned();
+    let mut directories = resolve_directories(file_cfg.directories, testcases.directory());
     validate_directories(&directories)?;
-    let naming = resolve_naming(file_cfg.naming);
-    Ok(Config {
+    for path in [
+        &mut directories.problems,
+        &mut directories.training,
+        &mut directories.contest,
+        &mut directories.state,
+    ] {
+        *path = crate::workspace::expand_home(path)?;
+        if path.is_relative() {
+            *path = workspace.join(&*path);
+        }
+    }
+    testcases.directory = directories.testcases().to_string_lossy().into_owned();
+    let cfg = Config {
+        network: file_cfg.network,
+        judge: file_cfg.judge,
+        server: file_cfg.server,
         directories,
-        naming,
+        naming: resolve_naming(file_cfg.naming),
         template,
         testcases,
         source: file_cfg.source,
-    })
+    };
+    cfg.validate()?;
+    Ok(cfg)
 }
 
 fn resolve_naming(naming: NamingConfigFile) -> NamingConfig {
@@ -356,7 +403,11 @@ fn render_name(template: &str, id: impl ToString, title: &str, field: &str) -> R
     output.push_str(rest);
 
     let path = Path::new(&output);
-    if output.trim().is_empty() || path.components().count() != 1 {
+    if output.trim().is_empty()
+        || path.components().count() != 1
+        || matches!(output.as_str(), "." | "..")
+        || output.contains(['/', '\\'])
+    {
         return Err(anyhow!(
             "{field} must render to a single non-empty path component, got {output:?}"
         ));
@@ -492,6 +543,198 @@ fn format_to_regex(fmt: &str) -> String {
     pat.push_str(&regex::escape(rest));
     pat.push('$');
     pat
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkConfig {
+    pub timeout_seconds: u64,
+    pub connect_timeout_seconds: u64,
+    pub user_agent: String,
+}
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            timeout_seconds: 30,
+            connect_timeout_seconds: 10,
+            user_agent: format!(
+                "luogu/{} (+https://github.com/mico-v/luogu)",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JudgeConfig {
+    pub compiler: String,
+    pub cpp_standard: String,
+    pub optimization: String,
+    pub extra_flags: Vec<String>,
+    pub timeout_seconds: f64,
+    pub output_limit_bytes: u64,
+}
+impl Default for JudgeConfig {
+    fn default() -> Self {
+        Self {
+            compiler: "g++".into(),
+            cpp_standard: "c++17".into(),
+            optimization: "O2".into(),
+            extra_flags: Vec::new(),
+            timeout_seconds: 3.0,
+            output_limit_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub history_limit: usize,
+}
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 8787,
+            history_limit: 200,
+        }
+    }
+}
+
+pub(crate) fn parse_opt_level(raw: &str) -> Result<&'static str> {
+    let normalized = raw.trim().to_ascii_uppercase();
+    match normalized.as_str() {
+        "NONE" | "O0" => Ok("O0"),
+        "O1" => Ok("O1"),
+        "O2" => Ok("O2"),
+        "O3" => Ok("O3"),
+        "OS" => Ok("Os"),
+        _ => Err(anyhow!(
+            "unsupported --opt value: {} (supported: none/O1/O2/O3/Os)",
+            raw
+        )),
+    }
+}
+
+pub(crate) fn parse_cpp_standard(raw: &str) -> Result<&'static str> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "c++11" => Ok("c++11"),
+        "c++14" => Ok("c++14"),
+        "c++17" => Ok("c++17"),
+        "c++20" => Ok("c++20"),
+        "c++23" => Ok("c++23"),
+        "c++26" => Ok("c++26"),
+        _ => Err(anyhow!(
+            "unsupported cpp_standard value: {} (supported: c++11/c++14/c++17/c++20/c++23/c++26)",
+            raw
+        )),
+    }
+}
+
+pub fn validate_timeout(value: f64) -> Result<()> {
+    if !value.is_finite() || value <= 0.0 || value > 86400.0 {
+        return Err(anyhow!(
+            "judge timeout must be finite and in (0, 86400] seconds"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_component(value: &str, field: &str) -> Result<()> {
+    use std::path::Component;
+    let mut components = Path::new(value).components();
+    if value.is_empty()
+        || value.contains(['/', '\\'])
+        || !matches!(components.next(), Some(Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err(anyhow!("{field} must be a single filename, got {value:?}"));
+    }
+    Ok(())
+}
+
+impl Config {
+    pub fn effective_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "directories": self.directories, "naming": self.naming,
+            "source": self.source, "template": {"code": self.template, "path": ""},
+            "testcases": {"input_format": self.testcases.input_format, "output_format": self.testcases.output_format},
+            "network": self.network, "judge": self.judge, "server": self.server,
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        validate_component(&self.source, "source")?;
+        let tc_path = self.directories.testcases();
+        if tc_path.is_absolute()
+            || tc_path
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            || tc_path.to_string_lossy().contains('\\')
+        {
+            return Err(anyhow!(
+                "directories.testcases must be a relative subdirectory without '..'"
+            ));
+        }
+        for (name, pattern) in [
+            ("input_format", &self.testcases.input_format),
+            ("output_format", &self.testcases.output_format),
+        ] {
+            if !pattern.contains("$(TCNUM)") {
+                return Err(anyhow!("testcases.{name} must contain $(TCNUM)"));
+            }
+            let expanded = expand_format(pattern, "main", 0);
+            if expanded.contains("$(") {
+                return Err(anyhow!("unknown placeholder in testcases.{name}"));
+            }
+            validate_component(&expanded, &format!("testcases.{name}"))?;
+        }
+        if self.testcases.input_format == self.testcases.output_format {
+            return Err(anyhow!("input_format and output_format must differ"));
+        }
+        self.testcases.input_regex()?;
+        self.naming.training_name(1, "test")?;
+        self.naming.contest_name(1, "test")?;
+        self.naming.problem_name("P1000", "test")?;
+        if self.network.timeout_seconds == 0
+            || self.network.connect_timeout_seconds == 0
+            || self.network.timeout_seconds > 86400
+            || self.network.connect_timeout_seconds > 86400
+        {
+            return Err(anyhow!("network timeouts must be in 1..=86400 seconds"));
+        }
+        if self.network.user_agent.trim().is_empty() {
+            return Err(anyhow!("network.user_agent cannot be empty"));
+        }
+        reqwest::header::HeaderValue::from_str(&self.network.user_agent)
+            .context("invalid network.user_agent")?;
+        if self.judge.compiler.trim().is_empty() {
+            return Err(anyhow!("judge.compiler cannot be empty"));
+        }
+        parse_cpp_standard(&self.judge.cpp_standard)?;
+        parse_opt_level(&self.judge.optimization)?;
+        validate_timeout(self.judge.timeout_seconds)?;
+        if self.judge.output_limit_bytes == 0 || self.judge.output_limit_bytes > 1024 * 1024 * 1024
+        {
+            return Err(anyhow!(
+                "judge.output_limit_bytes must be in 1..=1073741824"
+            ));
+        }
+        if self.server.host.trim().is_empty()
+            || self.server.port == 0
+            || self.server.history_limit == 0
+        {
+            return Err(anyhow!(
+                "server host, port and history_limit must not be empty/zero"
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

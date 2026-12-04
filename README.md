@@ -3,12 +3,42 @@
 基于洛谷公开 API 的只读命令行工具，支持题目管理、C++ 本地评测、题单/比赛批量导入、
 用户查询等。工具不提供登录功能，也不会读取、保存或发送登录 Cookie/会话。
 
-## 快速开始
+## 安装与快速开始
+
+在 [GitHub Releases](https://github.com/mico-v/luogu/releases) 下载适合平台的压缩包，
+解压后将 `luogu`（Windows 为 `luogu.exe`）放入 PATH。支持 Linux x86_64/ARM64、
+macOS Intel/Apple Silicon、Windows x86_64。每次发布附带 `SHA256SUMS`：Linux 可运行
+`sha256sum --ignore-missing -c SHA256SUMS`；macOS 使用 `shasum -a 256`、Windows 使用
+`Get-FileHash -Algorithm SHA256` 对照其中对应文件的值。
+
+Linux 预编译包要求 glibc 2.35+；其他系统可从源码编译。macOS 产物尚未签名／公证，
+请确认来源和校验值后再按系统提示允许运行。本地评测另需安装 `g++` / `clang++`；
+Windows 题单／比赛符号链接需要开发者模式或创建符号链接权限。
 
 ```bash
-cargo build --release
-./target/release/luogu fetch P1000
-./target/release/luogu judge P1000
+# 从任意目录运行，题目和评测历史统一放到这个默认工作区
+luogu config init --global --workspace ~/luogu-workspace
+luogu config show
+luogu fetch P1000
+# 编写工作区 problems/P1000/main.cpp 后：
+luogu judge P1000
+```
+
+也可以为已有项目初始化配置：
+
+```bash
+cd ~/my-practice
+luogu config init
+luogu fetch P1000
+# 从 my-practice 的任意子目录执行，仍然使用同一个项目
+luogu catalog
+```
+
+从源码构建／安装（stable Rust）：
+
+```bash
+cargo build --release --locked
+cargo install --path . --locked
 ```
 
 ## 命令
@@ -188,9 +218,50 @@ luogu rank --type elo
 - `contest/<contest-id>-<contest标题>/<problem-id>-<problem标题>`：比赛导入生成的同类目录符号链接
 - 打开链接目录内的 `main.cpp` 时，CompetiTest 会直接读取目标目录内现有的 `testcases/main.N.in/.ans`
 
-## 项目配置文件
+## 工作区与配置
 
-`luogu_config.json` 管理项目行为（首次执行 `luogu fetch` / `luogu training` 时自动生成）：
+### 配置命令
+
+```bash
+luogu config init                              # 当前目录创建项目配置，不覆盖已有文件
+luogu config init --global --workspace ~/oj    # 设置全局默认工作区
+luogu config path                              # 查看全局配置文件位置
+luogu config show                              # JSON：配置来源、工作区、最终生效值
+luogu config check                             # 校验字段／路径／模板，不联网、不写文件
+luogu --workspace ~/another-oj fetch P1000      # 临时切换所有题目、集合和元数据路径
+luogu --config /path/to/custom.json catalog    # 使用指定配置
+```
+
+普通命令不再自动生成配置文件；没有配置时仍能使用默认值。只有显式 `config init`
+创建配置，下载／评测按需创建运行数据。`init` 永远不会覆盖已有配置，可手工编辑后用
+`config check` 校验。配置不是目录权限检查器：它不检查编译器是否安装，也不会联网测试 API。
+
+### 工作区选择顺序
+
+从高到低：
+
+1. `--workspace`，其次 `LUOGU_WORKSPACE`。
+2. 显式 `--config`（其次 `LUOGU_CONFIG`）的父目录；同时传 `--workspace` 时以后者为准。
+3. 从当前目录向父目录查找最近的 `luogu_config.json`，以它的父目录为工作区。
+4. 全局配置的 `workspace`。
+5. 当前目录（无配置时的兼容默认行为）。
+
+因此，已初始化的项目会覆盖全局默认工作区；若要强制使用另一个目录，传 `--workspace`。
+程序不会改变进程的当前目录。`--base-dir` 仍只覆盖题目根目录，**不切换配置和历史**，
+其相对路径仍基于调用目录；一般应优先使用 `--workspace`。
+
+### 配置文件与合并规则
+
+全局配置路径：
+- `LUOGU_CONFIG_HOME/config.json`（如果设置）。
+- 否则 `$XDG_CONFIG_HOME/luogu/config.json`。
+- Linux/macOS 默认 `~/.config/luogu/config.json`；Windows 默认 `%APPDATA%/luogu/config.json`。
+
+按字段递归合并：**内置默认值 < 全局配置 < 工作区旧 `judge_cpp.json` 的评测字段 < 项目配置**，
+最后由命令行参数覆盖对应命令参数。数组整体替换，不拼接。`workspace` 只允许写在全局配置；
+项目文件的工作区由其位置或 `--workspace` 确定。不接受未知字段，拼写错误会直接报错。
+
+完整默认示例见 [`examples/luogu_config.json`](examples/luogu_config.json)。一般只需要写改动的字段：
 
 ```json
 {
@@ -201,75 +272,60 @@ luogu rank --type elo
     "testcases": "testcases",
     "state": ".luogu"
   },
-  "naming": {
-    "training": "$(ID)-$(TITLE)",
-    "contest": "$(ID)-$(TITLE)",
-    "problem": "$(ID)-$(TITLE)"
-  },
   "source": "main.cpp",
-  "template": {
-    "code": "",
-    "path": ""
+  "template": {"code": "", "path": "templates/main.cpp"},
+  "judge": {
+    "compiler": "g++",
+    "cpp_standard": "c++17",
+    "optimization": "O2",
+    "extra_flags": [],
+    "timeout_seconds": 3.0,
+    "output_limit_bytes": 4194304
   },
-  "testcases": {
-    "input_format": "$(FNOEXT).$(TCNUM).in",
-    "output_format": "$(FNOEXT).$(TCNUM).ans"
+  "network": {
+    "timeout_seconds": 30,
+    "connect_timeout_seconds": 10
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "history_limit": 200
   }
 }
 ```
 
-- `directories.problems`：题目根目录，所有单题、training、contest 的题目原文件都放在这里。
-- `directories.training`：training 平铺链接根目录，实际写入 `<training>/<training-id>/`。
-- `directories.contest`：contest 平铺链接根目录，实际写入 `<contest>/<contest-id>/`。
-- `directories.testcases`：每道题以及比赛/题单工作目录中存放样例的目录名。
-- `directories.state`：元数据和评测日志目录，默认 `.luogu`。
-- 所有目录都可以使用相对路径（相对于运行命令时的工作目录）或绝对路径。
-- `naming.training`：training 集合目录名模板，支持 `$(ID)` 和 `$(TITLE)`。
-- `naming.contest`：contest 集合目录名模板，支持 `$(ID)` 和 `$(TITLE)`。
-- `naming.problem`：training/contest 目录内题目链接名模板，支持 `$(ID)` 和 `$(TITLE)`。
-- 标题中的路径分隔符和文件系统非法字符会替换为 `-`，模板结果必须是单个目录名。
-- `source`：新建题目时生成的源文件名（默认 `main.cpp`），其主名用于样例名里的 `$(FNOEXT)`；`luogu judge` 也会优先查找该文件。
-- `template.code`：内联的初始代码。设置后会在新建题目时写入 `problems/PID/<source>`。
-- `template.path`：初始代码模板文件路径（绝对路径，或相对 `luogu_config.json` 所在目录）。`code` 非空时优先使用 `code`。
-- 两者都为空（默认）时，单题拉取**不生成** `main.cpp`；training 导入会创建空文件作为 `.cpp` 链接目标。
-- 旧版的 `testcases.directory` 仍兼容；同时配置时以 `directories.testcases` 为准。
-- `testcases.input_format` / `output_format`：样例文件名模板，支持 `$(FNOEXT)`（源文件主名，默认 `main`）与 `$(TCNUM)`（编号，从 0 开始）。
-- 默认取值与 competitest.nvim 一致；`luogu fetch` / `training` / `contest` 按该模板写入，`luogu judge` 按 `input_format` 扫描目录并用 `output_format` 查找期望输出。省略 `testcases` 时使用上面的默认值。
+> 上例的 `template.path` 是示范；使用前需创建该模板文件，或将路径改成空字符串。
 
-示例（内联）：
+- `directories.problems/training/contest/state`：相对路径以**选定工作区**为基准，亦可使用绝对路径和 `~/`。
+- `directories.testcases`：题目内的相对样例子目录，不可使用绝对路径或 `..`。
+- `template.path`：相对路径基于**声明它的配置文件**，支持绝对路径和 `~/`。
+  `template.code` 非空时优先；都为空时，单题不创建源文件，集合导入会创建空文件供链接使用。
+- `source`：单个源文件名，默认 `main.cpp`；主名用于样例里的 `$(FNOEXT)`。
+- `testcases.input_format/output_format`：默认 `$(FNOEXT).$(TCNUM).in` / `$(FNOEXT).$(TCNUM).ans`，
+  必须含 `$(TCNUM)`，编号从 0 开始。兼容旧 `testcases.directory`，同层新字段优先。
+- `naming.training/contest/problem`：默认 `$(ID)-$(TITLE)`，结果必须是单个目录名。
+  标题中的分隔符和非法字符替换为 `-`。
+- `network.user_agent`：可自定义请求标识，默认 `luogu/<版本>` 并附项目地址。
+  请求与连接超时必须在 1–86400 秒之间。
+- `judge.timeout_seconds`：每个样例的运行超时（不包含编译），必须有限且大于 0，最多 86400 秒。
+  `--timeout` 可临时覆盖；`output_limit_bytes` 限制 stdout + stderr 总量，超过判为 `OLE`。
+  输出按短间隔检查，限制不是操作系统硬配额。
+- `judge.compiler/cpp_standard/optimization/extra_flags`：统一管理编译器与编译参数；
+  `--cflags` 额外追加参数。已有 `judge_cpp.json` 仍读取，但不再自动创建，建议迁入 `judge`。
+- `server`：本地目录网页默认值，支持 `serve --host/--port/--history-limit` 覆盖。
 
-```json
-{
-  "template": {
-    "code": "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    return 0;\n}\n",
-    "path": ""
-  }
-}
+配置可指定编译器和代码模板，请像对待可执行文件一样审查不可信项目的配置。
+本地评测运行你的代码，**不是安全沙箱**；不要执行不可信提交或向公网暴露本地网页服务。
+
+## 开发与发布
+
+```bash
+make check     # fmt + clippy + 离线测试 + 发布元数据检查
 ```
 
-示例（指向模板文件）：
-
-```json
-{
-  "template": {
-    "code": "",
-    "path": "templates/main.cpp"
-  }
-}
-```
-
-## C++ 编译配置文件
-
-`judge_cpp.json` 管理编译参数（首次执行 `luogu judge` 时自动生成）：
-
-```json
-{
-  "compiler": "g++",
-  "cpp_standard": "c++17",
-  "optimization": "O2",
-  "extra_flags": []
-}
-```
+CI 在 Linux/macOS/Windows 运行测试。推送与包版本一致的 `vX.Y.Z` 标签后，Release 工作流
+先验证／测试，再在原生 runner 构建五种平台压缩包，生成 SHA256SUMS，全部上传完成后才公开发布。
+发布流程、迁移说明分别见 [`CONTRIBUTING.md`](CONTRIBUTING.md) 和 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 注意事项
 

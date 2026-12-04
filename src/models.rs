@@ -634,14 +634,13 @@ where
     use serde::de::Error;
     let v = serde_json::Value::deserialize(deserializer)?;
     match v {
-        serde_json::Value::Number(n) => {
-            n.as_i64()
-                .or_else(|| n.as_f64().map(|f| f as i64))
-                .ok_or_else(|| Error::custom("expected number"))
-        }
-        serde_json::Value::String(s) => {
-            s.parse::<i64>().map_err(|_| Error::custom("expected number string"))
-        }
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .ok_or_else(|| Error::custom("expected number")),
+        serde_json::Value::String(s) => s
+            .parse::<i64>()
+            .map_err(|_| Error::custom("expected number string")),
         _ => Err(Error::custom("expected number for time field")),
     }
 }

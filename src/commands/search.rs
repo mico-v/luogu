@@ -78,12 +78,15 @@ pub fn run(args: SearchArgs) -> Result<()> {
         };
         let sub = p.totalSubmit.unwrap_or(0).to_string();
         let ac = p.totalAccepted.unwrap_or(0).to_string();
-        let ptype = p.flag.map(|f| match f {
-            0 => "P",
-            1 => "B",
-            2 => "T",
-            _ => "?",
-        }).unwrap_or("?");
+        let ptype = p
+            .flag
+            .map(|f| match f {
+                0 => "P",
+                1 => "B",
+                2 => "T",
+                _ => "?",
+            })
+            .unwrap_or("?");
 
         println!(
             "{:<10} | {:<30} | {:<15} | {:<10} | {:<10} | {:<6}",

@@ -4,12 +4,21 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(name = "luogu", version, about = "Luogu local practice CLI")]
 pub struct Cli {
+    /// Select a workspace (relative paths are resolved from the invocation directory).
+    #[arg(long, global = true, env = "LUOGU_WORKSPACE")]
+    pub workspace: Option<PathBuf>,
+    /// Load an explicit project config instead of discovering one.
+    #[arg(long, global = true, env = "LUOGU_CONFIG")]
+    pub config: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Commands,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Initialize, inspect, or validate configuration (no network requests).
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Fetch problem and scaffold workspace files.
     Fetch(FetchArgs),
     /// Compile and judge local solution with samples.
@@ -64,8 +73,8 @@ pub struct JudgeArgs {
     #[arg(long)]
     pub source: Option<String>,
     /// Timeout in seconds for each sample.
-    #[arg(long, default_value_t = 3.0)]
-    pub timeout: f64,
+    #[arg(long)]
+    pub timeout: Option<f64>,
     /// Extra compile flags.
     #[arg(long, num_args = 0.., value_delimiter = ' ')]
     pub cflags: Vec<String>,
@@ -87,14 +96,14 @@ pub struct CatalogArgs {
 #[derive(Args, Debug)]
 pub struct ServeArgs {
     /// HTTP bind host.
-    #[arg(long, default_value = "127.0.0.1")]
-    pub host: String,
+    #[arg(long)]
+    pub host: Option<String>,
     /// HTTP bind port.
-    #[arg(long, default_value_t = 8787)]
-    pub port: u16,
+    #[arg(long)]
+    pub port: Option<u16>,
     /// Max history records returned by API.
-    #[arg(long, default_value_t = 200)]
-    pub history_limit: usize,
+    #[arg(long)]
+    pub history_limit: Option<usize>,
 }
 
 // ── New command args ────────────────────────────────────────────
@@ -282,4 +291,20 @@ mod tests {
             _ => panic!("expected training command"),
         }
     }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCommand {
+    /// Create a project or global config; never overwrite an existing file.
+    Init {
+        /// Write the global config and optionally pin --workspace as the default.
+        #[arg(long)]
+        global: bool,
+    },
+    /// Print effective configuration and the paths it uses as JSON.
+    Show,
+    /// Validate all selected configuration files and paths without writing anything.
+    Check,
+    /// Print the global config path (honors LUOGU_CONFIG_HOME and XDG_CONFIG_HOME).
+    Path,
 }

@@ -11,3 +11,13 @@ script/__pycache__/
 target/
 .luogu/
 ref/
+
+# Private local configuration and build/release artifacts
+luogu_config.json
+judge_cpp.json
+dist/
+__pycache__/
+*.pyc
+.cookie
+
+!examples/luogu_config.json

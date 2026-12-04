@@ -219,6 +219,8 @@ fn write_response(
 }
 
 fn handle_client(mut stream: TcpStream, history_limit: usize) -> Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buf = [0u8; 4096];
     let n = stream.read(&mut buf).context("read http request")?;
     if n == 0 {
@@ -283,8 +285,16 @@ fn handle_client(mut stream: TcpStream, history_limit: usize) -> Result<()> {
 }
 
 pub fn run(args: ServeArgs) -> Result<()> {
-    let bind_addr = format!("{}:{}", args.host, args.port);
-    let listener = TcpListener::bind(&bind_addr).with_context(|| format!("bind {}", bind_addr))?;
+    let cfg = crate::config::load()?.server;
+    let host = args.host.unwrap_or(cfg.host);
+    let port = args.port.unwrap_or(cfg.port);
+    let history_limit = args.history_limit.unwrap_or(cfg.history_limit);
+    if port == 0 || history_limit == 0 {
+        anyhow::bail!("port and history-limit must be positive");
+    }
+    let bind_addr = format!("{}:{}", host, port);
+    let listener =
+        TcpListener::bind((host.as_str(), port)).with_context(|| format!("bind {}", bind_addr))?;
 
     println!("Serving catalog at http://{}/", bind_addr);
     println!("Press Ctrl+C to stop.");
@@ -292,7 +302,7 @@ pub fn run(args: ServeArgs) -> Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(err) = handle_client(stream, args.history_limit) {
+                if let Err(err) = handle_client(stream, history_limit) {
                     eprintln!("serve request failed: {err:#}");
                 }
             }

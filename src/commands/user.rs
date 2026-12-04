@@ -26,7 +26,10 @@ pub fn run(args: UserArgs) -> Result<()> {
     let input = match args.uid_or_name {
         Some(ref s) => s.clone(),
         None => {
-            println!("{} Please provide a UID or name, or use --search.", "ℹ".cyan());
+            println!(
+                "{} Please provide a UID or name, or use --search.",
+                "ℹ".cyan()
+            );
             return Ok(());
         }
     };
@@ -48,7 +51,12 @@ pub fn run(args: UserArgs) -> Result<()> {
                 println!("{} Multiple users found:", "ℹ".cyan());
                 for u in &users {
                     let colored = user_color(&u.name, &u.color);
-                    println!("  {} {} (UID: {})", "👤".normal(), colored, u.uid.to_string().cyan());
+                    println!(
+                        "  {} {} (UID: {})",
+                        "👤".normal(),
+                        colored,
+                        u.uid.to_string().cyan()
+                    );
                 }
                 return Ok(());
             }
@@ -76,15 +84,33 @@ pub fn run(args: UserArgs) -> Result<()> {
     }
 
     println!();
-    println!("  {}  Level: {}", "🏆".normal(), user.ccfLevel.to_string().cyan());
-    println!("  {}  Ranking: {}", "📊".normal(), user.ranking.map(|v| v.to_string()).unwrap_or_else(|| "N/A".to_string()).cyan());
-    println!("  {}  Followers: {} | Following: {}", "👥".normal(),
+    println!(
+        "  {}  Level: {}",
+        "🏆".normal(),
+        user.ccfLevel.to_string().cyan()
+    );
+    println!(
+        "  {}  Ranking: {}",
+        "📊".normal(),
+        user.ranking
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "N/A".to_string())
+            .cyan()
+    );
+    println!(
+        "  {}  Followers: {} | Following: {}",
+        "👥".normal(),
         user.followerCount.to_string().green(),
-        user.followingCount.to_string().yellow());
-    println!("  {}  Register: {}", "📅".normal(),
+        user.followingCount.to_string().yellow()
+    );
+    println!(
+        "  {}  Register: {}",
+        "📅".normal(),
         chrono::DateTime::from_timestamp(user.registerTime, 0)
             .map(|t| t.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| "?".to_string()).cyan());
+            .unwrap_or_else(|| "?".to_string())
+            .cyan()
+    );
 
     if user.isAdmin {
         println!("  {}  Admin", "🔰".normal());
@@ -96,17 +122,33 @@ pub fn run(args: UserArgs) -> Result<()> {
     // Practice stats
     println!();
     println!("  {}  Practice:", "📝".cyan().bold());
-    println!("      Passed problems: {}", user.passedProblemCount.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string()).green());
-    println!("      Submitted problems: {}", user.submittedProblemCount.map(|v| v.to_string()).unwrap_or_else(|| "?".to_string()).yellow());
+    println!(
+        "      Passed problems: {}",
+        user.passedProblemCount
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "?".to_string())
+            .green()
+    );
+    println!(
+        "      Submitted problems: {}",
+        user.submittedProblemCount
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "?".to_string())
+            .yellow()
+    );
 
     // Gu rating
     let gu = &data.gu;
     println!();
-    println!("  {}  Gu Rating: {} (time: {})", "⭐".normal(),
+    println!(
+        "  {}  Gu Rating: {} (time: {})",
+        "⭐".normal(),
         gu.rating.to_string().cyan().bold(),
         chrono::DateTime::from_timestamp(gu.time, 0)
             .map(|t| t.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| "?".to_string()).cyan());
+            .unwrap_or_else(|| "?".to_string())
+            .cyan()
+    );
     println!(
         "      Rating:{}  Social:{}  Basic:{}  Contest:{}  Practice:{}  Prize:{}",
         format!(" {:>5}", gu.scores.rating).green(),
@@ -120,7 +162,11 @@ pub fn run(args: UserArgs) -> Result<()> {
     // Elo rating
     if let Some(latest_elo) = data.elo.iter().find(|e| e.latest) {
         println!();
-        println!("  {}  Elo Rating: {}", "📈".normal(), latest_elo.rating.to_string().cyan().bold());
+        println!(
+            "  {}  Elo Rating: {}",
+            "📈".normal(),
+            latest_elo.rating.to_string().cyan().bold()
+        );
         if let Some(diff) = latest_elo.prevDiff {
             if diff >= 0 {
                 println!("      Change: +{}", diff.to_string().green());
@@ -142,7 +188,11 @@ pub fn run(args: UserArgs) -> Result<()> {
 
     if args.practice {
         println!();
-        println!("  {} Use `luogu record --user {}` to see submission records", "💡".normal(), uid);
+        println!(
+            "  {} Use `luogu record --user {}` to see submission records",
+            "💡".normal(),
+            uid
+        );
     }
 
     Ok(())
@@ -158,8 +208,19 @@ fn search_user(keyword: &str) -> Result<()> {
     }
 
     println!();
-    println!("{} Users matching '{}':", "🔍".cyan().bold(), keyword.yellow());
-    println!("{}", format!("{:<8} | {:<25} | {:<10} | {}", "UID", "Name", "Level", "Badge").cyan());
+    println!(
+        "{} Users matching '{}':",
+        "🔍".cyan().bold(),
+        keyword.yellow()
+    );
+    println!(
+        "{}",
+        format!(
+            "{:<8} | {:<25} | {:<10} | {}",
+            "UID", "Name", "Level", "Badge"
+        )
+        .cyan()
+    );
     println!("{}", "─".repeat(70).cyan());
 
     for u in &users {

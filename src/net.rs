@@ -9,29 +9,39 @@ use reqwest::redirect::Policy;
 use reqwest::{StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 const BASE_URL: &str = "https://www.luogu.com.cn";
 
-// ── HTTP client ─────────────────────────────────────────────────
-
-fn build_client() -> Result<Client> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("build http client")
+// Clients share validated network settings; no login credentials are loaded.
+fn client_builder() -> Result<reqwest::blocking::ClientBuilder> {
+    let cfg = crate::config::load()?.network;
+    Ok(Client::builder()
+        .user_agent(&cfg.user_agent)
+        .timeout(Duration::from_secs(cfg.timeout_seconds))
+        .connect_timeout(Duration::from_secs(cfg.connect_timeout_seconds)))
 }
-
+fn build_client() -> Result<Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = client_builder()?.build().context("build http client")?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
 fn build_client_without_redirects() -> Result<Client> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(30))
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = client_builder()?
         .redirect(Policy::none())
         .build()
-        .context("build read-only http client")
+        .context("build read-only http client")?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
 }
 
 fn ensure_public_response(status: StatusCode, resource: &str) -> Result<()> {
@@ -65,9 +75,7 @@ fn challenge_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn redirects_to_same_resource(headers: &HeaderMap, requested: &str) -> bool {
-    let location = headers
-        .get(LOCATION)
-        .and_then(|value| value.to_str().ok());
+    let location = headers.get(LOCATION).and_then(|value| value.to_str().ok());
     let Some(location) = location else {
         return false;
     };
@@ -82,11 +90,7 @@ fn redirects_to_same_resource(headers: &HeaderMap, requested: &str) -> bool {
     requested == location
 }
 
-fn get_public_response(
-    url: &str,
-    headers: &HeaderMap,
-    query: &[(&str, &str)],
-) -> Result<Response> {
+fn get_public_response(url: &str, headers: &HeaderMap, query: &[(&str, &str)]) -> Result<Response> {
     let client = build_client_without_redirects()?;
     let response = client
         .get(url)
@@ -115,7 +119,10 @@ fn get_public_response(
 
 fn lentille_headers() -> Result<HeaderMap> {
     let mut h = HeaderMap::new();
-    h.insert("x-lentille-request", HeaderValue::from_static("content-only"));
+    h.insert(
+        "x-lentille-request",
+        HeaderValue::from_static("content-only"),
+    );
     Ok(h)
 }
 
@@ -149,11 +156,12 @@ fn get_json_lentille<T: DeserializeOwned>(
     let text = resp.text().context("read response body")?;
 
     // Try to parse as JSON directly; if it fails with HTML, try extracting lentille-context
-    serde_json::from_str(&text).or_else(|_| {
-        extract_lentille_json(&text)
-            .and_then(|v| serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{}", e)))
-    })
-    .with_context(|| format!("parse JSON from {url}"))
+    serde_json::from_str(&text)
+        .or_else(|_| {
+            extract_lentille_json(&text)
+                .and_then(|v| serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{}", e)))
+        })
+        .with_context(|| format!("parse JSON from {url}"))
 }
 
 /// Extract JSON data from HTML's lentille-context script tag
@@ -343,7 +351,10 @@ fn fetch_problem_html(pid: &str, html: &str) -> Result<ParsedProblem> {
         .and_then(|v| v.as_str())
         .unwrap_or("Unknown Title")
         .to_string();
-    let difficulty = problem.get("difficulty").and_then(|v| v.as_i64()).map(|v| v as i32);
+    let difficulty = problem
+        .get("difficulty")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
 
     let mut tags = Vec::new();
     if let Some(arr) = problem.get("tags").and_then(|v| v.as_array()) {
@@ -368,17 +379,23 @@ fn fetch_problem_html(pid: &str, html: &str) -> Result<ParsedProblem> {
     let mut samples = Vec::new();
     for src in [
         problem.get("samples"),
-        problem
-            .get("content")
-            .and_then(|v| v.get("samples")),
+        problem.get("content").and_then(|v| v.get("samples")),
     ]
     .into_iter()
     .flatten()
     {
         if let Some(arr) = src.as_array() {
             for pair in arr {
-                let input = pair.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let output = pair.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let input = pair
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let output = pair
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 samples.push((input, output));
             }
             break;
@@ -396,7 +413,10 @@ fn fetch_problem_html(pid: &str, html: &str) -> Result<ParsedProblem> {
         ""
     }
 
-    let content = problem.get("content").cloned().unwrap_or(serde_json::Value::Null);
+    let content = problem
+        .get("content")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let background = if content.is_null() {
         pick_text(problem, &["background"])
     } else {
@@ -500,7 +520,10 @@ pub fn fetch_problem_list(
     }
 
     let url = format!("{BASE_URL}/problem/list");
-    let query_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let query_refs: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let client = build_client()?;
     let headers = lentille_headers()?;
     let resp = client
@@ -516,16 +539,16 @@ pub fn fetch_problem_list(
     // Try direct JSON parse first
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
         if let Some(data) = v.get("data") {
-            let pl: ProblemListWrapper = serde_json::from_value(data.clone())
-                .context("parse problem list data")?;
+            let pl: ProblemListWrapper =
+                serde_json::from_value(data.clone()).context("parse problem list data")?;
             return Ok(pl.problems);
         }
     }
 
     // Fallback: extract from HTML lentille-context
     let value = extract_lentille_json(&text)?;
-    let pl: ProblemListWrapper = serde_json::from_value(value)
-        .context("parse problem list from HTML")?;
+    let pl: ProblemListWrapper =
+        serde_json::from_value(value).context("parse problem list from HTML")?;
     Ok(pl.problems)
 }
 
@@ -571,7 +594,10 @@ pub fn fetch_training_list(
     }
 
     let url = format!("{BASE_URL}/training/list");
-    let query_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let query_refs: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let headers = lentille_headers()?;
     let resp = get_public_response(&url, &headers, &query_refs)?;
     ensure_public_response(resp.status(), "training list")?;
@@ -580,8 +606,7 @@ pub fn fetch_training_list(
     // Try direct JSON parse
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
         if let Some(data) = v.get("data") {
-            return serde_json::from_value(data.clone())
-                .context("parse training list data");
+            return serde_json::from_value(data.clone()).context("parse training list data");
         }
     }
 
@@ -619,7 +644,10 @@ pub fn fetch_contest_list(
     }
 
     let url = format!("{BASE_URL}/contest/list");
-    let query_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let query_refs: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let client = build_client()?;
     let headers = lentille_headers()?;
     let resp = client
@@ -631,12 +659,12 @@ pub fn fetch_contest_list(
         .error_for_status()
         .context("contest list status error")?;
     let text = resp.text().context("read contest list response")?;
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .context("parse contest list JSON")?;
-    let data = v.get("data")
+    let v: serde_json::Value = serde_json::from_str(&text).context("parse contest list JSON")?;
+    let data = v
+        .get("data")
         .ok_or_else(|| anyhow!("missing data in contest list response"))?;
-    let cd: ContestListData = serde_json::from_value(data.clone())
-        .context("parse contest list data")?;
+    let cd: ContestListData =
+        serde_json::from_value(data.clone()).context("parse contest list data")?;
     Ok(cd)
 }
 
@@ -678,14 +706,16 @@ pub fn fetch_solutions(pid: &str, page: i64) -> Result<SolutionsData> {
         .with_context(|| format!("request solutions for {pid}"))?;
     let status = resp.status();
     ensure_public_response(status, &format!("solutions for {pid}"))?;
-    let text = resp.text().with_context(|| format!("read solutions response for {pid}"))?;
+    let text = resp
+        .text()
+        .with_context(|| format!("read solutions response for {pid}"))?;
 
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("parse solutions JSON for {pid}"))?;
-    let data = v.get("data")
+    let v: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("parse solutions JSON for {pid}"))?;
+    let data = v
+        .get("data")
         .ok_or_else(|| anyhow!("missing data in solutions response"))?;
-    serde_json::from_value(data.clone())
-        .with_context(|| format!("parse solutions data for {pid}"))
+    serde_json::from_value(data.clone()).with_context(|| format!("parse solutions data for {pid}"))
 }
 
 // ── Record API ──────────────────────────────────────────────────
@@ -707,7 +737,10 @@ pub fn fetch_record_list(params: &RecordListParams) -> Result<RecordListData> {
     }
 
     let url = format!("{BASE_URL}/record/list");
-    let query_refs: Vec<(&str, &str)> = query_params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let query_refs: Vec<(&str, &str)> = query_params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let client = build_client_without_redirects()?;
     let headers = lentille_headers()?;
     let resp = client
@@ -739,8 +772,8 @@ pub fn fetch_record_list(params: &RecordListParams) -> Result<RecordListData> {
     // Fallback: extract from HTML lentille-context
     let value = extract_lentille_json(&text)?;
     if let Some(records) = value.get("records") {
-        let records: RecordList = serde_json::from_value(records.clone())
-            .context("parse record list from HTML")?;
+        let records: RecordList =
+            serde_json::from_value(records.clone()).context("parse record list from HTML")?;
         return Ok(RecordListData { records });
     }
 
@@ -754,15 +787,17 @@ pub fn fetch_record_detail(id: i64) -> Result<RecordData> {
     // Try direct JSON with lentille header
     let client = build_client_without_redirects()?;
     let headers = lentille_headers()?;
-    let resp = client.get(&url).headers(headers).send()
+    let resp = client
+        .get(&url)
+        .headers(headers)
+        .send()
         .context("request record detail")?;
     ensure_public_response(resp.status(), &format!("record {id}"))?;
     let text = resp.text().context("read record detail response")?;
 
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
         if let Some(data) = v.get("data") {
-            return serde_json::from_value(data.clone())
-                .context("parse record detail data");
+            return serde_json::from_value(data.clone()).context("parse record detail data");
         }
     }
 
@@ -801,9 +836,9 @@ pub fn fetch_gu_ranking(page: i64) -> Result<RankingData> {
         .error_for_status()
         .context("gu ranking status error")?;
     let text = resp.text().context("read gu ranking response")?;
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .context("parse gu ranking JSON")?;
-    let data = v.get("data")
+    let v: serde_json::Value = serde_json::from_str(&text).context("parse gu ranking JSON")?;
+    let data = v
+        .get("data")
         .ok_or_else(|| anyhow!("missing data in gu ranking"))?;
     serde_json::from_value(data.clone()).context("parse gu ranking data")
 }
@@ -821,9 +856,9 @@ pub fn fetch_elo_ranking(page: i64) -> Result<EloRankingData> {
         .error_for_status()
         .context("elo ranking status error")?;
     let text = resp.text().context("read elo ranking response")?;
-    let v: serde_json::Value = serde_json::from_str(&text)
-        .context("parse elo ranking JSON")?;
-    let data = v.get("data")
+    let v: serde_json::Value = serde_json::from_str(&text).context("parse elo ranking JSON")?;
+    let data = v
+        .get("data")
         .ok_or_else(|| anyhow!("missing data in elo ranking"))?;
     serde_json::from_value(data.clone()).context("parse elo ranking data")
 }

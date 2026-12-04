@@ -10,7 +10,7 @@ pub fn run(args: CatalogArgs) -> Result<()> {
             println!("{} No judge history yet", "ℹ".cyan());
             return Ok(());
         }
-        
+
         println!();
         println!("{}", "━━━━━━━━━━━ Judge History ━━━━━━━━━━━".cyan().bold());
         for entry in logs {
@@ -25,15 +25,24 @@ pub fn run(args: CatalogArgs) -> Result<()> {
                 "COMPILE_ERROR" => entry.status.red(),
                 _ => entry.status.yellow(),
             };
-            
-            let time_str = entry.timestamp.split('T').next().unwrap_or(&entry.timestamp);
-            println!("{} | {} | {} | {}/{} {}",
+
+            let time_str = entry
+                .timestamp
+                .split('T')
+                .next()
+                .unwrap_or(&entry.timestamp);
+            println!(
+                "{} | {} | {} | {}/{} {}",
                 time_str.cyan(),
                 entry.pid.bold(),
                 status_colored,
                 entry.pass_count.to_string().green(),
                 entry.test_count,
-                if entry.success { "✓".green() } else { "✗".red() }
+                if entry.success {
+                    "✓".green()
+                } else {
+                    "✗".red()
+                }
             );
         }
         return Ok(());
@@ -41,15 +50,25 @@ pub fn run(args: CatalogArgs) -> Result<()> {
 
     let map = storage::load_problem_map()?;
     if map.is_empty() {
-        println!("{} No problems fetched yet. Try: luogu fetch <pid>", "ℹ".cyan());
+        println!(
+            "{} No problems fetched yet. Try: luogu fetch <pid>",
+            "ℹ".cyan()
+        );
         return Ok(());
     }
 
     println!();
     println!("{}", "━━━━━━━━ Downloaded Problems ━━━━━━━━".cyan().bold());
-    println!("{}", format!("{:<10} | {:<30} | {:<15} | {:<10} | {:<10}", "PID", "Title", "Difficulty", "Time", "Memory").cyan());
+    println!(
+        "{}",
+        format!(
+            "{:<10} | {:<30} | {:<15} | {:<10} | {:<10}",
+            "PID", "Title", "Difficulty", "Time", "Memory"
+        )
+        .cyan()
+    );
     println!("{}", "─".repeat(85).cyan());
-    
+
     for (pid, rec) in map {
         if let Some(ref filter_pid) = args.pid {
             if &pid != filter_pid {
@@ -64,13 +83,13 @@ pub fn run(args: CatalogArgs) -> Result<()> {
             .memory_limit_kb
             .map(|v| format!("{:.2}MB", v as f64 / 1024.0))
             .unwrap_or_else(|| "n/a".to_string());
-        
+
         let title = if rec.title.chars().count() > 28 {
             format!("{}...", rec.title.chars().take(25).collect::<String>())
         } else {
             rec.title.clone()
         };
-        
+
         let difficulty_color = match rec.difficulty_label.as_str() {
             s if s.contains("入门") => s.cyan(),
             s if s.contains("普及") => s.green(),
@@ -79,8 +98,9 @@ pub fn run(args: CatalogArgs) -> Result<()> {
             s if s.contains("NOI") => s.red(),
             s => s.normal(),
         };
-        
-        println!("{:<10} | {:<30} | {:<15} | {:<10} | {:<10}",
+
+        println!(
+            "{:<10} | {:<30} | {:<15} | {:<10} | {:<10}",
             pid.cyan(),
             title,
             difficulty_color,

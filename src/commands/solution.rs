@@ -5,6 +5,7 @@ use colored::Colorize;
 use std::fs;
 
 pub fn run(args: SolutionArgs) -> Result<()> {
+    storage::validate_problem_id(&args.pid)?;
     let cfg = config::load()?;
     let base_dir = args
         .base_dir
@@ -90,7 +91,7 @@ pub fn run(args: SolutionArgs) -> Result<()> {
 
             // Save if requested
             if args.save {
-                let problem_path = storage::problem_dir(base_dir, &args.pid);
+                let problem_path = storage::problem_dir(base_dir, &args.pid)?;
                 fs::create_dir_all(&problem_path)?;
                 let file_path = problem_path.join(format!("solution_{}.md", idx));
                 fs::write(&file_path, content)?;

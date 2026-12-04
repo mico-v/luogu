@@ -1,0 +1,41 @@
+{
+  "directories": {
+    "contest": "contest",
+    "problems": "problems",
+    "state": ".luogu",
+    "testcases": "testcases",
+    "training": "training"
+  },
+  "judge": {
+    "compiler": "g++",
+    "cpp_standard": "c++17",
+    "extra_flags": [],
+    "optimization": "O2",
+    "output_limit_bytes": 4194304,
+    "timeout_seconds": 3.0
+  },
+  "naming": {
+    "contest": "$(ID)-$(TITLE)",
+    "problem": "$(ID)-$(TITLE)",
+    "training": "$(ID)-$(TITLE)"
+  },
+  "network": {
+    "connect_timeout_seconds": 10,
+    "timeout_seconds": 30,
+    "user_agent": "luogu/0.2.0 (+https://github.com/mico-v/luogu)"
+  },
+  "server": {
+    "history_limit": 200,
+    "host": "127.0.0.1",
+    "port": 8787
+  },
+  "source": "main.cpp",
+  "template": {
+    "code": "",
+    "path": ""
+  },
+  "testcases": {
+    "input_format": "$(FNOEXT).$(TCNUM).in",
+    "output_format": "$(FNOEXT).$(TCNUM).ans"
+  }
+}

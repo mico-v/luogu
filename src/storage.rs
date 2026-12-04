@@ -2,7 +2,7 @@ use crate::config;
 use crate::models::{JudgeLogEntry, ProblemRecord};
 use anyhow::{Context, Result};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub fn save_problem_map(map: &BTreeMap<String, ProblemRecord>) -> Result<()> {
     let dir = ensure_app_dir()?;
     let path = dir.join(PROBLEMS_FILE);
     let text = serde_json::to_string_pretty(map)?;
-    fs::write(&path, format!("{text}\n")).with_context(|| format!("write {}", path.display()))?;
+    atomic_write(&path, format!("{text}\n").as_bytes())?;
     Ok(())
 }
 
@@ -55,12 +55,12 @@ pub fn append_judge_log(entry: &JudgeLogEntry) -> Result<()> {
 
 pub fn read_judge_logs(limit: usize) -> Result<Vec<JudgeLogEntry>> {
     let path = app_dir()?.join(LOG_FILE);
-    if !path.exists() {
+    if limit == 0 || !path.exists() {
         return Ok(Vec::new());
     }
     let file = OpenOptions::new().read(true).open(&path)?;
     let reader = BufReader::new(file);
-    let mut entries = Vec::new();
+    let mut entries = VecDeque::new();
     for line in reader.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -74,17 +74,57 @@ pub fn read_judge_logs(limit: usize) -> Result<Vec<JudgeLogEntry>> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        entries.push(entry);
+        if entries.len() == limit {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
     }
-    entries.reverse();
-    if entries.len() > limit {
-        entries.truncate(limit);
-    }
-    Ok(entries)
+    Ok(entries.into_iter().rev().collect())
 }
 
-pub fn problem_dir(base_dir: &Path, pid: &str) -> PathBuf {
-    base_dir.join(pid)
+/// Problem IDs are also directory names; never accept path traversal from CLI/API payloads.
+pub fn validate_problem_id(pid: &str) -> Result<()> {
+    if pid.is_empty()
+        || !pid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        anyhow::bail!("invalid problem ID: {pid:?}");
+    }
+    Ok(())
+}
+
+/// Replace a complete JSON snapshot without exposing a partially written file.
+pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("path has no filename"))?
+        .to_string_lossy();
+    let temp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.with_context(|| format!("write {} atomically", path.display()))
+}
+
+pub fn problem_dir(base_dir: &Path, pid: &str) -> Result<PathBuf> {
+    validate_problem_id(pid)?;
+    Ok(base_dir.join(pid))
 }
 
 /// Move the old singular problem directory to the current default when safe.
@@ -92,12 +132,14 @@ pub fn problem_dir(base_dir: &Path, pid: &str) -> PathBuf {
 /// When both directories exist we leave them untouched because one may contain
 /// a solution that the other does not.
 pub fn migrate_legacy_problem_root(base_dir: &Path) -> Result<()> {
-    if base_dir != Path::new(DEFAULT_PROBLEMS_DIR) {
+    if base_dir.file_name() != Some(std::ffi::OsStr::new(DEFAULT_PROBLEMS_DIR)) {
         return Ok(());
     }
-
-    let legacy_dir = Path::new(LEGACY_PROBLEMS_DIR);
-    migrate_problem_root(legacy_dir, base_dir)
+    let workspace = &crate::workspace::runtime()?.workspace;
+    if base_dir != workspace.join(DEFAULT_PROBLEMS_DIR) {
+        return Ok(());
+    }
+    migrate_problem_root(&workspace.join(LEGACY_PROBLEMS_DIR), base_dir)
 }
 
 fn migrate_problem_root(legacy_dir: &Path, current_dir: &Path) -> Result<()> {
@@ -176,5 +218,31 @@ mod tests {
             "current\n"
         );
         fs::remove_dir_all(root).ok();
+    }
+    #[test]
+    fn atomic_snapshot_replaces_existing_file_without_temp_artifacts() {
+        let root = temp_dir("atomic");
+        let path = root.join("map.json");
+        atomic_write(&path, b"old").unwrap();
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn problem_ids_cannot_escape_problem_root() {
+        for pid in [
+            "",
+            "..",
+            "../P1000",
+            "P1000/other",
+            "C:\\temp",
+            "/tmp/problem",
+        ] {
+            assert!(validate_problem_id(pid).is_err());
+        }
+        for pid in ["P1000", "CF1A", "AT_abc001_1", "UVA100"] {
+            assert!(validate_problem_id(pid).is_ok());
+        }
     }
 }

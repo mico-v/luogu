@@ -8,7 +8,11 @@ pub fn run(args: RankArgs) -> Result<()> {
         "gu" | "咕值" => gu_ranking(args.page, args.limit),
         "elo" | "等级分" => elo_ranking(args.page, args.limit),
         _ => {
-            println!("{} Unknown ranking type: {}. Use 'gu' or 'elo'.", "✗".red(), args.rtype);
+            println!(
+                "{} Unknown ranking type: {}. Use 'gu' or 'elo'.",
+                "✗".red(),
+                args.rtype
+            );
             Ok(())
         }
     }
@@ -26,12 +30,18 @@ fn gu_ranking(page: i64, limit: usize) -> Result<()> {
     }
 
     println!();
-    println!("{} Gu Rating Ranking (page {})", "🏆".cyan().bold(), page.to_string().cyan());
+    println!(
+        "{} Gu Rating Ranking (page {})",
+        "🏆".cyan().bold(),
+        page.to_string().cyan()
+    );
     println!(
         "{}",
-        format!("{:<6} | {:<20} | {:<8} | {:<8} | {:<8} | {:<8} | {:<8} | {:<8}",
+        format!(
+            "{:<6} | {:<20} | {:<8} | {:<8} | {:<8} | {:<8} | {:<8} | {:<8}",
             "Rank", "User", "Total", "Rating", "Social", "Basic", "Contest", "Practice"
-        ).cyan()
+        )
+        .cyan()
     );
     println!("{}", "─".repeat(95).cyan());
 
@@ -39,7 +49,10 @@ fn gu_ranking(page: i64, limit: usize) -> Result<()> {
     for (i, entry) in entries.iter().enumerate() {
         let rank = base + i as i64 + 1;
         let name = if entry.user.name.len() > 18 {
-            format!("{}...", entry.user.name.chars().take(15).collect::<String>())
+            format!(
+                "{}...",
+                entry.user.name.chars().take(15).collect::<String>()
+            )
         } else {
             entry.user.name.clone()
         };
@@ -86,12 +99,18 @@ fn elo_ranking(page: i64, limit: usize) -> Result<()> {
     }
 
     println!();
-    println!("{} Elo Rating Ranking (page {})", "📈".cyan().bold(), page.to_string().cyan());
+    println!(
+        "{} Elo Rating Ranking (page {})",
+        "📈".cyan().bold(),
+        page.to_string().cyan()
+    );
     println!(
         "{}",
-        format!("{:<6} | {:<20} | {:<8} | {:<8}",
+        format!(
+            "{:<6} | {:<20} | {:<8} | {:<8}",
             "Rank", "User", "Rating", "Change"
-        ).cyan()
+        )
+        .cyan()
     );
     println!("{}", "─".repeat(55).cyan());
 
@@ -99,7 +118,10 @@ fn elo_ranking(page: i64, limit: usize) -> Result<()> {
     for (i, entry) in entries.iter().enumerate() {
         let rank = base + i as i64 + 1;
         let name = if entry.user.name.len() > 18 {
-            format!("{}...", entry.user.name.chars().take(15).collect::<String>())
+            format!(
+                "{}...",
+                entry.user.name.chars().take(15).collect::<String>()
+            )
         } else {
             entry.user.name.clone()
         };
@@ -113,13 +135,16 @@ fn elo_ranking(page: i64, limit: usize) -> Result<()> {
             _ => name.normal(),
         };
 
-        let diff = entry.prevDiff.map(|d| {
-            if d >= 0 {
-                format!("+{}", d).green().to_string()
-            } else {
-                d.to_string().red().to_string()
-            }
-        }).unwrap_or_else(|| "N/A".to_string());
+        let diff = entry
+            .prevDiff
+            .map(|d| {
+                if d >= 0 {
+                    format!("+{}", d).green().to_string()
+                } else {
+                    d.to_string().red().to_string()
+                }
+            })
+            .unwrap_or_else(|| "N/A".to_string());
 
         println!(
             "{:<6} | {:<20} | {:<8} | {:<8}",

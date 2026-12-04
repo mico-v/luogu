@@ -93,7 +93,7 @@ fn fetch_training_set_to(
     for entry in problems {
         let pid = &entry.pid;
         let title = &entry.title;
-        let problem_path = storage::problem_dir(base_dir, pid);
+        let problem_path = storage::problem_dir(base_dir, pid)?;
 
         if problem_path.exists() && !force {
             println!(
@@ -158,7 +158,7 @@ fn fetch_training_set_to(
 
     let mut prepared = 0usize;
     for entry in problems {
-        let problem_path = storage::problem_dir(base_dir, &entry.pid);
+        let problem_path = storage::problem_dir(base_dir, &entry.pid)?;
         if !problem_path.exists() {
             continue;
         }
@@ -241,7 +241,8 @@ pub fn save_problem_files(
     base_dir: &Path,
     force: bool,
 ) -> Result<()> {
-    let problem_path = storage::problem_dir(base_dir, &problem.pid);
+    storage::validate_problem_id(&problem.pid)?;
+    let problem_path = storage::problem_dir(base_dir, &problem.pid)?;
     if !problem_path.exists() {
         fs::create_dir_all(&problem_path)
             .with_context(|| format!("create {}", problem_path.display()))?;
@@ -392,8 +393,16 @@ fn remove_link(path: &Path) -> Result<()> {
     let metadata =
         fs::symlink_metadata(path).with_context(|| format!("inspect {}", path.display()))?;
     if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
-        fs::remove_dir_all(path).with_context(|| format!("remove {}", path.display()))
+        Err(anyhow!(
+            "refusing to remove real directory {}; move it manually before using --force",
+            path.display()
+        ))
     } else {
+        #[cfg(windows)]
+        if metadata.file_type().is_symlink() && path.is_dir() {
+            return fs::remove_dir(path)
+                .with_context(|| format!("remove directory link {}", path.display()));
+        }
         fs::remove_file(path).with_context(|| format!("remove {}", path.display()))
     }
 }
@@ -499,5 +508,18 @@ mod tests {
             ),
             PathBuf::from("../problems/P1000/main.cpp")
         );
+    }
+    #[test]
+    fn force_does_not_delete_real_problem_directories() {
+        let root = temp_dir("preserve");
+        let dir = root.join("existing");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("solution.cpp"), "valuable").unwrap();
+        assert!(remove_link(&dir).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("solution.cpp")).unwrap(),
+            "valuable"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

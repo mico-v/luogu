@@ -1,18 +1,15 @@
 use crate::cli::JudgeArgs;
+use crate::config::{parse_cpp_standard, parse_opt_level};
 use crate::models::{JudgeCompileInfo, JudgeLogEntry, JudgeTestResult};
 use crate::storage;
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use colored::Colorize;
-use serde::Deserialize;
 use std::fs;
-use std::io::Write;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Instant;
-use wait_timeout::ChildExt;
-
-const CPP_CONFIG_FILE: &str = "judge_cpp.json";
+use std::time::{Duration, Instant};
 
 fn normalize_text(s: &str) -> Vec<&str> {
     s.split_whitespace().collect()
@@ -72,37 +69,6 @@ fn build_diff_message(expected: &str, actual: &str) -> String {
     )
 }
 
-fn parse_opt_level(raw: &str) -> Result<&'static str> {
-    let normalized = raw.trim().to_ascii_uppercase();
-    match normalized.as_str() {
-        "NONE" | "O0" => Ok("O0"),
-        "O1" => Ok("O1"),
-        "O2" => Ok("O2"),
-        "O3" => Ok("O3"),
-        "OS" => Ok("Os"),
-        _ => Err(anyhow!(
-            "unsupported --opt value: {} (supported: none/O1/O2/O3/Os)",
-            raw
-        )),
-    }
-}
-
-fn parse_cpp_standard(raw: &str) -> Result<&'static str> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "c++11" => Ok("c++11"),
-        "c++14" => Ok("c++14"),
-        "c++17" => Ok("c++17"),
-        "c++20" => Ok("c++20"),
-        "c++23" => Ok("c++23"),
-        "c++26" => Ok("c++26"),
-        _ => Err(anyhow!(
-            "unsupported cpp_standard value: {} (supported: c++11/c++14/c++17/c++20/c++23/c++26)",
-            raw
-        )),
-    }
-}
-
 #[derive(Debug)]
 struct CompileConfig {
     compiler: String,
@@ -112,56 +78,14 @@ struct CompileConfig {
     extra_flags: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct CppJudgeConfigFile {
-    compiler: Option<String>,
-    cpp_standard: Option<String>,
-    optimization: Option<String>,
-    extra_flags: Option<Vec<String>>,
-}
-
-fn default_cpp_config_text() -> Result<String> {
-    let default = serde_json::json!({
-        "compiler": "g++",
-        "cpp_standard": "c++17",
-        "optimization": "O2",
-        "extra_flags": []
-    });
-    Ok(format!("{}\n", serde_json::to_string_pretty(&default)?))
-}
-
 fn load_cpp_compile_config() -> Result<CompileConfig> {
-    let path = Path::new(CPP_CONFIG_FILE);
-    if !path.exists() {
-        fs::write(path, default_cpp_config_text()?)
-            .with_context(|| format!("write default {}", path.display()))?;
-    }
-
-    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let file_cfg: CppJudgeConfigFile =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-
-    let compiler = file_cfg
-        .compiler
-        .unwrap_or_else(|| "g++".to_string())
-        .trim()
-        .to_string();
-    if compiler.is_empty() {
-        return Err(anyhow!("compiler cannot be empty in {}", path.display()));
-    }
-
-    let cpp_std_raw = file_cfg.cpp_standard.unwrap_or_else(|| "c++17".to_string());
-    let cpp_std = parse_cpp_standard(&cpp_std_raw)?.to_string();
-
-    let opt_raw = file_cfg.optimization.unwrap_or_else(|| "O2".to_string());
-    let optimization = parse_opt_level(&opt_raw)?.to_string();
-
+    let cfg = crate::config::load()?.judge;
     Ok(CompileConfig {
-        compiler,
+        compiler: cfg.compiler.trim().to_string(),
         source: String::new(),
-        cpp_std,
-        optimization,
-        extra_flags: file_cfg.extra_flags.unwrap_or_default(),
+        cpp_std: parse_cpp_standard(&cfg.cpp_standard)?.to_string(),
+        optimization: parse_opt_level(&cfg.optimization)?.to_string(),
+        extra_flags: cfg.extra_flags,
     })
 }
 
@@ -205,7 +129,7 @@ fn compile_cpp(
     cflags: &[String],
 ) -> Result<JudgeCompileInfo> {
     let src_path = problem_dir.join(&cfg.source);
-    let bin_path = problem_dir.join(".luogu_solution");
+    let bin_path = solution_binary_path(problem_dir);
     let start = Instant::now();
 
     let mut cmd = Command::new(&cfg.compiler);
@@ -282,19 +206,127 @@ fn collect_samples(
         .collect()
 }
 
+fn solution_binary_path(problem_dir: &Path) -> std::path::PathBuf {
+    problem_dir.join(if cfg!(windows) {
+        ".luogu_solution.exe"
+    } else {
+        ".luogu_solution"
+    })
+}
+
+struct SampleOutput {
+    status: Option<std::process::ExitStatus>,
+    stdout: String,
+    output_exceeded: bool,
+    elapsed_ms: f64,
+}
+
+// Use files instead of pipes: waiting before draining pipes used to deadlock on
+// large output, and keeping stdin open used to hang solutions that read until EOF.
+fn run_sample(
+    binary: &Path,
+    problem_dir: &Path,
+    input: &Path,
+    timeout: f64,
+    limit: u64,
+) -> Result<SampleOutput> {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = std::env::temp_dir().join(format!(
+        "luogu_judge_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir(&scratch).context("create judge output directory")?;
+    let scratch = Scratch(scratch);
+    let out_path = scratch.0.join("stdout");
+    let err_path = scratch.0.join("stderr");
+    let stdout = fs::File::create(&out_path)?;
+    let stderr = fs::File::create(&err_path)?;
+    let start = Instant::now();
+    let mut child = Command::new(binary)
+        .current_dir(problem_dir)
+        .stdin(Stdio::from(
+            fs::File::open(input).with_context(|| format!("read sample {}", input.display()))?,
+        ))
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .with_context(|| format!("spawn {}", binary.display()))?;
+    let duration = Duration::from_secs_f64(timeout);
+    let mut output_exceeded = false;
+    let status = loop {
+        let output_size = fs::metadata(&out_path)
+            .and_then(|out| fs::metadata(&err_path).map(|err| out.len().saturating_add(err.len())));
+        let output_size = match output_size {
+            Ok(size) => size,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err).context("inspect judge output");
+            }
+        };
+        if output_size > limit {
+            output_exceeded = true;
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err).context("wait for solution");
+            }
+        }
+        let remaining = duration.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            break None;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    };
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // Recheck after process termination (it may have exited between checks).
+    output_exceeded |= fs::metadata(&out_path)?
+        .len()
+        .saturating_add(fs::metadata(&err_path)?.len())
+        > limit;
+    let mut output = Vec::new();
+    fs::File::open(&out_path)?
+        .take(limit)
+        .read_to_end(&mut output)?;
+    Ok(SampleOutput {
+        status,
+        stdout: String::from_utf8_lossy(&output).into_owned(),
+        output_exceeded,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
 pub fn run(args: JudgeArgs) -> Result<()> {
     let project_cfg = crate::config::load()?;
+    let timeout_seconds = args.timeout.unwrap_or(project_cfg.judge.timeout_seconds);
+    crate::config::validate_timeout(timeout_seconds)?;
     let base_dir = args
         .base_dir
         .as_deref()
         .unwrap_or_else(|| project_cfg.directories().problems());
     storage::migrate_legacy_problem_root(base_dir)?;
     let pid = args.pid.trim().to_uppercase();
-    let problem_dir = storage::problem_dir(base_dir, &pid);
+    crate::storage::validate_problem_id(&pid)?;
+    let problem_dir = storage::problem_dir(base_dir, &pid)?;
     if !problem_dir.exists() {
         return Err(anyhow!("problem dir not found: {}", problem_dir.display()));
     }
 
+    let problem_dir = fs::canonicalize(&problem_dir).context("resolve problem directory")?;
     let mut config = load_cpp_compile_config()?;
     config.source = detect_cpp_source(&problem_dir, args.source.as_deref(), project_cfg.source())?;
     let source_stem = Path::new(&config.source)
@@ -356,7 +388,7 @@ pub fn run(args: JudgeArgs) -> Result<()> {
     let mut tests = Vec::new();
     let mut pass_count = 0usize;
 
-    let bin_path = problem_dir.join(".luogu_solution");
+    let bin_path = solution_binary_path(&problem_dir);
 
     for (input, output) in samples {
         let name = input
@@ -375,46 +407,42 @@ pub fn run(args: JudgeArgs) -> Result<()> {
             continue;
         }
 
-        let input_text = fs::read_to_string(&input).unwrap_or_default();
-        let expected = fs::read_to_string(&output).unwrap_or_default();
-
-        let start = Instant::now();
-
-        let mut cmd = Command::new(&bin_path);
-
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("spawn {}", bin_path.display()))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin.write_all(input_text.as_bytes())?;
-        }
-
-        let timeout = std::time::Duration::from_secs_f64(args.timeout);
-        let status = child.wait_timeout(timeout)?;
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-
-        let test = if status.is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
+        let expected = fs::read_to_string(&output)
+            .with_context(|| format!("read expected output {}", output.display()))?;
+        let result = run_sample(
+            &bin_path,
+            &problem_dir,
+            &input,
+            timeout_seconds,
+            project_cfg.judge.output_limit_bytes,
+        )?;
+        let elapsed_ms = result.elapsed_ms;
+        let test = if result.output_exceeded {
+            JudgeTestResult {
+                name,
+                status: "OLE".into(),
+                time_ms: Some(elapsed_ms),
+                message: format!(
+                    "output exceeded {} bytes",
+                    project_cfg.judge.output_limit_bytes
+                ),
+            }
+        } else if result.status.is_none() {
             JudgeTestResult {
                 name,
                 status: "TLE".to_string(),
                 time_ms: Some(elapsed_ms),
-                message: format!("timeout after {:.2}s", args.timeout),
+                message: format!("timeout after {:.2}s", timeout_seconds),
             }
         } else {
-            let out = child.wait_with_output()?;
-            let actual = String::from_utf8_lossy(&out.stdout).to_string();
-            if !out.status.success() {
+            let status = result.status.unwrap();
+            let actual = result.stdout;
+            if !status.success() {
                 JudgeTestResult {
                     name,
                     status: "RE".to_string(),
                     time_ms: Some(elapsed_ms),
-                    message: format!("exit code {:?}", out.status.code()),
+                    message: format!("exit code {:?}", status.code()),
                 }
             } else if normalize_text(&actual) == normalize_text(&expected) {
                 pass_count += 1;

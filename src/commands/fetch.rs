@@ -45,9 +45,10 @@ pub fn run(args: FetchArgs) -> Result<()> {
 }
 
 fn fetch_problem(pid: &str, base_dir: &Path, force: bool) -> Result<()> {
+    storage::validate_problem_id(pid)?;
     eprintln!("{}", "Fetching problem...".cyan());
     let problem = net::fetch_problem(pid)?;
-    let problem_path = storage::problem_dir(base_dir, &problem.pid);
+    let problem_path = storage::problem_dir(base_dir, &problem.pid)?;
 
     if problem_path.exists() && !force {
         println!(

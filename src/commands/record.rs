@@ -1,6 +1,6 @@
 use crate::cli::RecordArgs;
-use crate::net;
 use crate::models::RecordListParams;
+use crate::net;
 use anyhow::Result;
 use colored::Colorize;
 
@@ -16,7 +16,10 @@ fn status_name(status: i64) -> (String, colored::ColoredString) {
         8 => ("noip".to_string(), "noip".normal()),
         11 => ("JGF".to_string(), "JGF".normal()),
         12 => ("FLE".to_string(), "FLE".yellow()),
-        _ => (format!("STT({})", status), format!("STT({})", status).normal()),
+        _ => (
+            format!("STT({})", status),
+            format!("STT({})", status).normal(),
+        ),
     }
 }
 
@@ -74,17 +77,28 @@ pub fn run(args: RecordArgs) -> Result<()> {
     );
     println!(
         "{}",
-        format!("{:<10} | {:<10} | {:<6} | {:<8} | {:<7} | {:<7} | {:<20} | {:<10}",
+        format!(
+            "{:<10} | {:<10} | {:<6} | {:<8} | {:<7} | {:<7} | {:<20} | {:<10}",
             "ID", "PID", "Status", "Score", "Time", "Memory", "Submit Time", "Language"
-        ).cyan()
+        )
+        .cyan()
     );
     println!("{}", "─".repeat(95).cyan());
 
     for r in records {
         let (_status_short, status_colored) = status_name(r.status);
-        let time_str = r.time.map(|t| format!("{}ms", t)).unwrap_or_else(|| "?".to_string());
-        let mem_str = r.memory.map(|m| format!("{}KB", m)).unwrap_or_else(|| "?".to_string());
-        let score_str = r.score.map(|s| format!("{}/100", s)).unwrap_or_else(|| "?".to_string());
+        let time_str = r
+            .time
+            .map(|t| format!("{}ms", t))
+            .unwrap_or_else(|| "?".to_string());
+        let mem_str = r
+            .memory
+            .map(|m| format!("{}KB", m))
+            .unwrap_or_else(|| "?".to_string());
+        let score_str = r
+            .score
+            .map(|s| format!("{}/100", s))
+            .unwrap_or_else(|| "?".to_string());
         let submit_time = chrono::DateTime::from_timestamp(r.submitTime, 0)
             .map(|t| t.format("%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "?".to_string());
@@ -112,7 +126,11 @@ pub fn run(args: RecordArgs) -> Result<()> {
 }
 
 fn show_record_detail(rid: i64, show_source: bool) -> Result<()> {
-    eprintln!("{} Fetching record {}...", "📋".cyan(), rid.to_string().bold());
+    eprintln!(
+        "{} Fetching record {}...",
+        "📋".cyan(),
+        rid.to_string().bold()
+    );
 
     let data = net::fetch_record_detail(rid)?;
     let record = &data.record;
@@ -126,13 +144,45 @@ fn show_record_detail(rid: i64, show_source: bool) -> Result<()> {
     println!("{}", "─".repeat(50).cyan());
 
     let (_status_short, status_colored) = status_name(record.status);
-    println!("  Problem: {} ({})", record.problem.pid.cyan().bold(), record.problem.title);
+    println!(
+        "  Problem: {} ({})",
+        record.problem.pid.cyan().bold(),
+        record.problem.title
+    );
     println!("  Status:  {}", status_colored);
-    println!("  Score:   {}", record.score.map(|s| s.to_string()).unwrap_or_else(|| "?".to_string()).cyan());
-    println!("  Time:    {}", record.time.map(|t| format!("{}ms", t)).unwrap_or_else(|| "?".to_string()).cyan());
-    println!("  Memory:  {}", record.memory.map(|m| format!("{}KB", m)).unwrap_or_else(|| "?".to_string()).cyan());
+    println!(
+        "  Score:   {}",
+        record
+            .score
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "?".to_string())
+            .cyan()
+    );
+    println!(
+        "  Time:    {}",
+        record
+            .time
+            .map(|t| format!("{}ms", t))
+            .unwrap_or_else(|| "?".to_string())
+            .cyan()
+    );
+    println!(
+        "  Memory:  {}",
+        record
+            .memory
+            .map(|m| format!("{}KB", m))
+            .unwrap_or_else(|| "?".to_string())
+            .cyan()
+    );
     println!("  Language: {}", language_name(record.language));
-    println!("  O2:      {}", if record.enableO2 { "enabled".green() } else { "disabled".yellow() });
+    println!(
+        "  O2:      {}",
+        if record.enableO2 {
+            "enabled".green()
+        } else {
+            "disabled".yellow()
+        }
+    );
 
     let submit_time = chrono::DateTime::from_timestamp(record.submitTime, 0)
         .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
@@ -163,7 +213,10 @@ fn show_record_detail(rid: i64, show_source: bool) -> Result<()> {
             println!("    Score: {}", judge.score.to_string().cyan());
             println!("    Time:  {}ms", judge.time.to_string().cyan());
             println!("    Memory: {}KB", judge.memory.to_string().cyan());
-            println!("    Cases: {}", judge.finishedCaseCount.to_string().yellow());
+            println!(
+                "    Cases: {}",
+                judge.finishedCaseCount.to_string().yellow()
+            );
         }
     }
 
@@ -183,7 +236,12 @@ fn show_record_detail(rid: i64, show_source: bool) -> Result<()> {
     }
 
     println!();
-    println!("  URL: {}", format!("https://www.luogu.com.cn/record/{}", rid).cyan().underline());
+    println!(
+        "  URL: {}",
+        format!("https://www.luogu.com.cn/record/{}", rid)
+            .cyan()
+            .underline()
+    );
 
     Ok(())
 }
